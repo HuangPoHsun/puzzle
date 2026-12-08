@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="森林拼圖提供 2x2、4x4 與 6x6 難度，讓孩子在遊戲中培養觀察力與空間概念。">
+  <title>森林拼圖 Forest Puzzle</title>
+  <meta name="author" content="小魚爹 (nickpower0511@gmail.com)">
+  <meta name="copyright" content="© 2026 小魚爹學習樂園 nickblog.space">
+  <!-- © 2026 小魚爹學習樂園 All Rights Reserved. 未經授權禁止複製、修改或散佈。 -->
+  <script src="/shared/copyright-protection.js?v=2"></script>
+  <link rel="stylesheet" href="/shared/site-shell.css?v=2">
+  <!-- Google Fonts: Nunito for a playful round look -->
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=23">
+  <!-- canvas-confetti for gorgeous effects -->
+  <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
+</head>
+<body>
+  <!-- Background Elements -->
+  <div class="background-decorations">
+    <div class="tree tree-1">🌲</div>
+    <div class="tree tree-2">🌳</div>
+    <div class="tree tree-3">🌲</div>
+  </div>
+
+  <div id="app">
+    <!-- Main Menu -->
+    <section id="screen-menu" class="screen active">
+      <h1 class="game-title">森林拼圖<br><span>Forest Puzzle</span></h1>
+      <p class="subtitle">選一個難度開始吧！</p>
+      <div class="difficulty-buttons">
+        <button class="btn btn-easy" data-difficulty="easy">簡單 (2x2)<br><span>適合 2-3 歲</span></button>
+        <button class="btn btn-medium" data-difficulty="medium">中等 (4x4)<br><span>適合 4-5 歲</span></button>
+        <button class="btn btn-hard" data-difficulty="hard">困難 (6x6)<br><span>適合 6-8 歲</span></button>
+      </div>
+      
+      <footer class="menu-footer">
+        <p>作者：小魚爹</p>
+        <a href="mailto:nickpower0511@gmail.com" class="contact-link">📧 合作 / 回報問題</a>
+      </footer>
+    </section>
+
+    <!-- Game View -->
+    <section id="screen-game" class="screen">
+      <!-- Header: 返回 | 計時器 | 縮圖 -->
+      <header class="game-header">
+        <button id="btn-back" class="btn btn-small">⬅ 返回</button>
+        <div class="timer">⏱ <span id="time-display">00:00</span></div>
+        <button id="btn-peek" class="btn btn-peek" aria-label="查看完整圖片">👁</button>
+        <div class="reference-image" id="reference-image">
+          <img src="" alt="目標圖片" id="img-reference">
+        </div>
+      </header>
+
+      <!-- Game Layout -->
+      <div class="game-layout">
+        <!-- 拼圖板 -->
+        <div class="center-panel">
+          <div id="puzzle-board" class="puzzle-board"></div>
+        </div>
+      </div>
+
+      <!-- Portrait 底部托盤 / Landscape 右側托盤 -->
+      <div class="dispatcher-container" id="dispatcher-container">
+        <button id="btn-shuffle" class="btn btn-shuffle" title="點我換一批拼圖">🔄 換一批</button>
+        <div id="piece-dispatcher" class="piece-dispatcher"></div>
+      </div>
+    </section>
+
+    <!-- Preview / Peek Overlay -->
+    <div id="preview-overlay" class="hidden-overlay">
+      <div class="preview-content">
+        <p class="preview-hint">🧩 記住這張圖！</p>
+        <img id="preview-img" src="" alt="目標圖片">
+        <p class="preview-countdown" id="preview-countdown">3</p>
+      </div>
+    </div>
+
+    <!-- Celebration Screen -->
+    <section id="screen-celebration" class="screen hidden-overlay">
+      <div id="celebration-bg" class="celebration-bg"></div>
+      <div class="celebration-content">
+        <div class="victory-icon">🏆</div>
+        <h2 class="victory-title">太棒了！<br>你完成了拼圖！</h2>
+        <div class="result-image">
+          <img id="final-image" src="" alt="Victory Image">
+        </div>
+        <p class="time-taken">完成時間：<span id="final-time">00:00</span></p>
+        <div class="celebration-buttons">
+          <button id="btn-restart" class="btn btn-primary">再玩一次！</button>
+          <button id="btn-menu" class="btn btn-secondary">回首頁</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Zoom Modal -->
+    <div id="image-modal" class="modal hidden-overlay">
+      <div class="modal-zoom-container">
+        <span class="close-zoom">&times;</span>
+        <img id="enlarged-img" src="" alt="Enlarged Reference">
+      </div>
+    </div>
+  </div>
+
+  <script src="script.js?v=36"></script>
+  <script src="/shared/site-manager.js?v=2"></script>
+</body>
+</html>
