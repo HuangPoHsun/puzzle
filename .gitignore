@@ -14,3 +14,7 @@ Desktop.ini
 # Dependencies / build output (static site, normally none)
 node_modules/
 dist/
+
+# Secrets / credentials (never commit)
+.env
+.env.*
