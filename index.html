@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/shared/site-shell.css?v=2">
   <!-- Google Fonts: Nunito for a playful round look -->
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=24">
+  <link rel="stylesheet" href="style.css?v=25">
   <!-- canvas-confetti for gorgeous effects -->
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
 </head>
@@ -32,8 +32,9 @@
       <div class="difficulty-buttons">
         <button class="btn btn-easy" data-difficulty="easy">簡單 (2x2)<br><span>適合 2-3 歲</span></button>
         <button class="btn btn-medium" data-difficulty="medium">中等 (4x4)<br><span>適合 4-5 歲</span></button>
-        <button class="btn btn-hard" data-difficulty="hard">困難 (6x6)<br><span>適合 6-8 歲</span></button>
+        <button class="btn btn-hard" data-difficulty="hard">困難 (6x6)<br><span>適合 6-8 歲・拼圖要轉正</span></button>
       </div>
+      <button id="btn-collection" class="btn btn-collection">📖 動物圖鑑 <span id="collection-count">0/20</span></button>
       
       <footer class="menu-footer">
         <p>作者：小魚爹</p>
@@ -57,7 +58,19 @@
       <div id="stage" class="stage">
         <div id="stage-loading" class="stage-loading hidden-overlay">🧩 拼圖準備中…</div>
         <button id="btn-shuffle" class="btn btn-shuffle" title="點我換一批拼圖">🔄 換一批</button>
+        <div id="toast" class="toast" aria-live="polite"></div>
       </div>
+    </section>
+
+    <!-- 動物圖鑑 -->
+    <section id="screen-collection" class="screen">
+      <header class="collection-header">
+        <button id="btn-collection-back" class="btn btn-small">⬅ 返回</button>
+        <h2 class="collection-title">📖 動物圖鑑 <span id="collection-progress">0/20</span></h2>
+        <div class="collection-stars">⭐ <span id="collection-star-total">0</span></div>
+      </header>
+      <p class="collection-hint">拼完一張圖，就能收集一位動物朋友！拼得越快星星越多。</p>
+      <div id="collection-grid" class="collection-grid"></div>
     </section>
 
     <!-- Preview / Peek Overlay -->
@@ -78,9 +91,14 @@
         <div class="result-image">
           <img id="final-image" src="" alt="Victory Image">
         </div>
+        <div class="star-row" id="star-row" aria-label="得到的星星">
+          <span class="star">★</span><span class="star">★</span><span class="star">★</span>
+        </div>
+        <p class="collect-msg" id="collect-msg"></p>
         <p class="time-taken">完成時間：<span id="final-time">00:00</span></p>
         <div class="celebration-buttons">
           <button id="btn-restart" class="btn btn-primary">再玩一次！</button>
+          <button id="btn-celebration-collection" class="btn btn-secondary">📖 圖鑑</button>
           <button id="btn-menu" class="btn btn-secondary">回首頁</button>
         </div>
       </div>
@@ -97,7 +115,7 @@
 
   <!-- three.js r187（MIT），打包成單一檔案放在 vendor/，不依賴外部 CDN -->
   <script src="vendor/three.min.js?v=187"></script>
-  <script src="script.js?v=40"></script>
+  <script src="script.js?v=41"></script>
   <script src="/shared/site-manager.js?v=2"></script>
 </body>
 </html>

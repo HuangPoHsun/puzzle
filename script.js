@@ -1,7 +1,10 @@
 /* 森林拼圖 Forest Puzzle — three.js 版
  * 拼圖板與拼圖片都畫在同一個 WebGL 畫布上：
  * - 真正的凹凸拼圖形狀（ExtrudeGeometry），有厚度、斜角與陰影
- * - 拖曳時拼圖會浮起、放大到正確尺寸，靠近正確位置會亮起並自動吸附
+ * - 拖曳時拼圖會浮起、跟著手指擺動，靠近正確位置會亮起並自動吸附
+ * - 托盤先出外框片；困難模式的拼圖要點一下轉正
+ * - 森林背景會動：樹會搖、葉子會飄、光點會閃
+ * - 完成時拼圖翻面、亮光掃過；依時間給星星並收進動物圖鑑
  * - 只在畫面有變化時才重繪，換局時釋放 GPU 資源
  */
 (() => {
@@ -26,13 +29,14 @@ const sfx = {
     } catch (_) { /* 不支援音效時靜默 */ }
   },
   // 用 AudioContext 的時間排程音符，不靠 setTimeout，節奏更準
-  tone(freq, type, duration, vol = 0.1, delay = 0) {
+  tone(freq, type, duration, vol = 0.1, delay = 0, freqEnd = 0) {
     if (!audioCtx || isMuted()) return;
     const t0 = audioCtx.currentTime + delay;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
     osc.type = type;
     osc.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + duration);
     gain.gain.setValueAtTime(vol, t0);
     gain.gain.exponentialRampToValueAtTime(0.001, t0 + duration);
     osc.connect(gain);
@@ -40,12 +44,16 @@ const sfx = {
     osc.start(t0);
     osc.stop(t0 + duration + 0.02);
   },
-  grab:  () => sfx.tone(420, 'sine', 0.1, 0.18),
-  drop:  () => sfx.tone(300, 'triangle', 0.15, 0.16),
-  snap:  () => { sfx.tone(660, 'sine', 0.1, 0.2); sfx.tone(880, 'sine', 0.28, 0.18, 0.08); },
-  click: () => { sfx.tone(600, 'sine', 0.05, 0.15); sfx.tone(1200, 'sine', 0.03, 0.05, 0.02); },
-  pop:   () => sfx.tone(520, 'triangle', 0.08, 0.08),
-  cheer: () => [523, 659, 784, 1047].forEach((f, i) => sfx.tone(f, 'square', 0.22, 0.08, i * 0.15)),
+  grab:   () => sfx.tone(420, 'sine', 0.1, 0.18),
+  drop:   () => sfx.tone(300, 'triangle', 0.15, 0.16),
+  snap:   () => { sfx.tone(660, 'sine', 0.1, 0.2); sfx.tone(880, 'sine', 0.28, 0.18, 0.08); },
+  click:  () => { sfx.tone(600, 'sine', 0.05, 0.15); sfx.tone(1200, 'sine', 0.03, 0.05, 0.02); },
+  pop:    () => sfx.tone(520, 'triangle', 0.08, 0.08),
+  rotate: () => sfx.tone(700, 'triangle', 0.07, 0.12, 0, 900),
+  whoosh: () => sfx.tone(260, 'sine', 0.5, 0.1, 0, 900),
+  shine:  () => [1319, 1568, 2093].forEach((f, i) => sfx.tone(f, 'sine', 0.3, 0.06, i * 0.07)),
+  star:   (i) => sfx.tone(660 + i * 220, 'triangle', 0.3, 0.12),
+  cheer:  () => [523, 659, 784, 1047].forEach((f, i) => sfx.tone(f, 'square', 0.22, 0.08, i * 0.15)),
   playBGM() {
     if (isMuted()) return;
     bgmAudio.currentTime = 0;
@@ -90,15 +98,35 @@ const difficultyMap = {
   medium: { grid: 4, numInTray: 6, snap: 0.42 },
   hard:   { grid: 6, numInTray: 6, snap: 0.38 }
 };
+const DIFF_LABEL = { easy: '簡單', medium: '中等', hard: '困難' };
 
-const localImages = [
-  'assets/autumn_squirrel.png', 'assets/winter_fox.png', 'assets/night_owl.png',
-  'assets/river_beaver.png', 'assets/treehouse_raccoon.png', 'assets/spring_bunny.png',
-  'assets/tropical_parrot.png', 'assets/savannah_leopard.png', 'assets/misty_moose.png',
-  'assets/rainbow_lamb.png', 'assets/bamboo_panda.png', 'assets/crystal_wolf.png',
-  'assets/mushroom_mouse.png', 'assets/pond_otter.png', 'assets/ruins_tiger.png',
-  'assets/frog.png', 'assets/deer.png', 'assets/bear.png', 'assets/hedgehog.png', 'assets/fox.png'
+// 依完成秒數給星星：[三顆星以內, 兩顆星以內]，超過就是一顆星
+const STAR_TIMES = { easy: [20, 45], medium: [90, 180], hard: [240, 480] };
+
+const ANIMALS = [
+  { file: 'assets/autumn_squirrel.png',   name: '秋天松鼠',   emoji: '🐿️' },
+  { file: 'assets/winter_fox.png',        name: '雪地狐狸',   emoji: '🦊' },
+  { file: 'assets/night_owl.png',         name: '夜晚貓頭鷹', emoji: '🦉' },
+  { file: 'assets/river_beaver.png',      name: '河狸',       emoji: '🦫' },
+  { file: 'assets/treehouse_raccoon.png', name: '樹屋浣熊',   emoji: '🦝' },
+  { file: 'assets/spring_bunny.png',      name: '春天小兔',   emoji: '🐰' },
+  { file: 'assets/tropical_parrot.png',   name: '熱帶鸚鵡',   emoji: '🦜' },
+  { file: 'assets/savannah_leopard.png',  name: '草原花豹',   emoji: '🐆' },
+  { file: 'assets/misty_moose.png',       name: '霧林麋鹿',   emoji: '🫎' },
+  { file: 'assets/rainbow_lamb.png',      name: '彩虹小羊',   emoji: '🐑' },
+  { file: 'assets/bamboo_panda.png',      name: '竹林熊貓',   emoji: '🐼' },
+  { file: 'assets/crystal_wolf.png',      name: '水晶狼',     emoji: '🐺' },
+  { file: 'assets/mushroom_mouse.png',    name: '蘑菇老鼠',   emoji: '🐭' },
+  { file: 'assets/pond_otter.png',        name: '池塘水獺',   emoji: '🦦' },
+  { file: 'assets/ruins_tiger.png',       name: '遺跡老虎',   emoji: '🐯' },
+  { file: 'assets/frog.png',              name: '青蛙',       emoji: '🐸' },
+  { file: 'assets/deer.png',              name: '小鹿',       emoji: '🦌' },
+  { file: 'assets/bear.png',              name: '小熊',       emoji: '🐻' },
+  { file: 'assets/hedgehog.png',          name: '刺蝟',       emoji: '🦔' },
+  { file: 'assets/fox.png',               name: '狐狸',       emoji: '🦊' }
 ];
+const localImages = ANIMALS.map(a => a.file);
+const animalOf = (url) => ANIMALS.find(a => a.file === url) || { file: url, name: '動物朋友', emoji: '🐾' };
 
 const state = {
   difficulty: 'easy',
@@ -113,13 +141,16 @@ const state = {
   gameToken: 0,        // 換局時遞增，讓還在載入的舊圖片失效
   timeouts: [],
   finished: false,
-  lastActionAt: 0
+  lastActionAt: 0,
+  lastResult: null,
+  collectionReturn: 'menu'
 };
 
 // ── DOM ────────────────────────────────────────────────────────────────────
 const screens = {
   menu: document.getElementById('screen-menu'),
   game: document.getElementById('screen-game'),
+  collection: document.getElementById('screen-collection'),
   celebration: document.getElementById('screen-celebration')
 };
 const timerDisplay = document.getElementById('time-display');
@@ -132,6 +163,8 @@ const btnShuffle = document.getElementById('btn-shuffle');
 const previewOverlay = document.getElementById('preview-overlay');
 const previewImg = document.getElementById('preview-img');
 const previewCountdown = document.getElementById('preview-countdown');
+const toastEl = document.getElementById('toast');
+const collectionGrid = document.getElementById('collection-grid');
 
 function later(fn, ms) {
   const id = setTimeout(fn, ms);
@@ -152,12 +185,15 @@ const BOARD_Z = FRAME_DEPTH + 0.01;   // 拼圖板表面
 const TRAY_Z = 0.05;
 const LIFT_Z = 2.4;             // 拖曳時浮起的高度
 const KNOB_EXTENT = 1.5;        // 含凸耳時拼圖片的最大寬度 / 格子寬度
+const DRAG_THRESHOLD_PX = 10;   // 手指移動超過這個距離才算拖曳，否則算點一下
+const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(1);      // 我們自己用螢幕實際像素決定畫布大小
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.localClippingEnabled = true;   // 完成時的亮光只畫在拼圖板範圍內
 renderer.setClearColor(0x000000, 0);
 const canvas = renderer.domElement;
 canvas.className = 'stage-canvas';
@@ -233,7 +269,7 @@ highlightMesh.position.z = BOARD_Z + 0.004;
 highlightMesh.visible = false;
 boardGroup.add(highlightMesh);
 let highlightPiece = null;
-let highlightMode = null;   // 'near' | 'hint'
+let highlightMode = null;   // 'near' | 'wrong' | 'hint'
 let hintUntil = 0;
 
 // 托盤底板
@@ -330,14 +366,18 @@ const boardUV = {
   }
 };
 
+
 // ── Pieces ─────────────────────────────────────────────────────────────────
+// 每片拼圖是 root（位置、縮放、擺動）裡面放 mesh（拼圖方向）
 let pieces = [];            // 全部拼圖片
-let pool = [];              // 還沒放進托盤的
+let pool = [];              // 還沒放進托盤的（從尾端取出）
 let traySlots = [];         // 托盤格子 → piece | null
 let pieceFaceMaterial = null;
 const pieceSideMaterial = new THREE.MeshStandardMaterial({ color: 0xf3e6c8, roughness: 0.75 });
 let currentTexture = null;
 let layout = null;
+
+const rotOf = (p) => ((p.turns % 4) + 4) % 4;   // 0 = 方向正確
 
 function createPieces(texture) {
   const grid = state.grid;
@@ -345,6 +385,7 @@ function createPieces(texture) {
   const edges = buildEdges(grid);
   pieceFaceMaterial = new THREE.MeshBasicMaterial({ map: texture });
   const bevel = s * 0.028;
+  const rotate = state.difficulty === 'hard';
 
   for (let r = 0; r < grid; r++) {
     for (let c = 0; c < grid; c++) {
@@ -366,10 +407,20 @@ function createPieces(texture) {
 
       const mesh = new THREE.Mesh(geometry, [pieceFaceMaterial, pieceSideMaterial]);
       mesh.castShadow = true;
-      mesh.visible = false;
-      scene.add(mesh);
+      const root = new THREE.Group();
+      root.visible = false;
+      root.add(mesh);
+      scene.add(root);
 
-      const piece = { r, c, mesh, shape, local: new THREE.Vector2(cx, cy), slot: -1, status: 'pool', anim: null };
+      // 困難模式：大部分拼圖一開始轉了 90°/180°/270°
+      const turns = rotate && Math.random() < 0.85 ? 1 + Math.floor(Math.random() * 3) : 0;
+      mesh.rotation.z = -turns * Math.PI / 2;
+
+      const piece = {
+        r, c, root, mesh, shape, local: new THREE.Vector2(cx, cy),
+        slot: -1, status: 'pool', anim: null, settle: null, spin: null, turns,
+        border: r === 0 || c === 0 || r === grid - 1 || c === grid - 1
+      };
       mesh.userData.piece = piece;
       pieces.push(piece);
     }
@@ -390,16 +441,19 @@ function createPieces(texture) {
   ghostMaterial.needsUpdate = true;
   ghostMesh.visible = true;
 
-  pool = shuffle(pieces.slice());
+  // 外框片先出：托盤從 pool 尾端取，所以外框片放在後面
+  pool = shuffle(pieces.filter(p => !p.border)).concat(shuffle(pieces.filter(p => p.border)));
 }
 
 function disposeGame() {
   cancelDrag();
   clearHighlight();
+  hideToast();
   tweens.clear();
+  shineMesh.visible = false;
   particles.forEach(p => { scene.remove(p.points); p.points.geometry.dispose(); p.points.material.dispose(); });
   particles = [];
-  pieces.forEach(p => { scene.remove(p.mesh); p.mesh.geometry.dispose(); });
+  pieces.forEach(p => { p.root.removeFromParent(); p.mesh.geometry.dispose(); });
   pieces = [];
   pool = [];
   traySlots = [];
@@ -498,7 +552,7 @@ function applyLayout() {
 
   // 已放好的、托盤中的拼圖直接就定位
   pieces.forEach(p => {
-    if (p.status === 'locked') { stopAnim(p); p.mesh.position.set(homeX(p), homeY(p), BOARD_Z); }
+    if (p.status === 'locked') { stopAnim(p); p.root.position.set(homeX(p), homeY(p), BOARD_Z); }
     else if (p.status === 'tray') { stopAnim(p); placeInSlot(p, false); }
   });
 
@@ -507,6 +561,7 @@ function applyLayout() {
   btnShuffle.style.left = leftPct + '%';
 
   resizeRenderer();
+  buildForest();
 }
 
 function resizeRenderer() {
@@ -521,11 +576,13 @@ function resizeRenderer() {
 
 const homeX = (p) => layout.board.x + p.local.x;
 const homeY = (p) => layout.board.y + p.local.y;
+const pxPerUnit = () => renderer.getSize(new THREE.Vector2()).y / layout.viewH;
 
 // ── Tweens & render loop ───────────────────────────────────────────────────
 const tweens = new Set();
 let needsRender = true;
 let now = performance.now();
+let ambientLast = 0;
 const requestRender = () => { needsRender = true; };
 
 const ease = {
@@ -547,7 +604,7 @@ function stopAnim(p) {
 
 function animatePiece(p, x, y, z, scale, duration, easing = ease.outCubic, done, delay = 0) {
   stopAnim(p);
-  const m = p.mesh;
+  const m = p.root;
   const from = { x: m.position.x, y: m.position.y, z: m.position.z, s: m.scale.x };
   p.anim = tween({
     duration, delay, easing,
@@ -559,11 +616,34 @@ function animatePiece(p, x, y, z, scale, duration, easing = ease.outCubic, done,
   });
 }
 
+// 放開拼圖後像彈簧一樣擺回平穩（kick 是最少要晃的幅度）
+function stopSettle(p) {
+  if (p.settle) { tweens.delete(p.settle); p.settle = null; }
+}
+function settle(p, kick = 0) {
+  stopSettle(p);
+  const R = p.root;
+  const x0 = R.rotation.x, y0 = R.rotation.y;
+  let z0 = R.rotation.z;
+  if (Math.abs(z0) < kick) z0 = kick * (z0 < 0 ? -1 : 1);
+  if (Math.abs(x0) + Math.abs(y0) + Math.abs(z0) < 0.002) { R.rotation.set(0, 0, 0); return; }
+  const D = 0.9;
+  p.settle = tween({
+    duration: D, easing: t => t,
+    update: k => {
+      const tt = k * D;
+      const a = Math.exp(-tt * 5) * Math.cos(tt * 15);
+      R.rotation.set(x0 * a, y0 * a, z0 * a);
+    },
+    done: () => { R.rotation.set(0, 0, 0); p.settle = null; }
+  });
+}
+
 function loop(t) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.05, (t - now) / 1000);
   now = t;
-  if (!screens.game.classList.contains('active') && !state.finished) return;
+  if (!screens.game.classList.contains('active')) return;
 
   for (const tw of tweens) {
     if (now < tw.start) continue;
@@ -576,7 +656,15 @@ function loop(t) {
   updateParticles(dt);
   updateHighlight();
 
-  if (needsRender || tweens.size || drag || particles.length || highlightMesh.visible) {
+  // 森林背景約 30fps 更新就夠了
+  let ambientDue = false;
+  if (!reduceMotion && forestTrees.length && now - ambientLast > 33) {
+    ambientLast = now;
+    updateForest(now / 1000, dt);
+    ambientDue = true;
+  }
+
+  if (needsRender || ambientDue || tweens.size || drag || particles.length || highlightMesh.visible) {
     renderer.render(scene, camera);
     needsRender = false;
   }
@@ -588,7 +676,7 @@ function placeInSlot(p, animate) {
   const slot = layout.slots[p.slot];
   if (!slot) return;
   if (animate) animatePiece(p, slot.x, slot.y, TRAY_Z, layout.trayScale, 0.35, ease.outBack);
-  else { p.mesh.position.set(slot.x, slot.y, TRAY_Z); p.mesh.scale.setScalar(layout.trayScale); }
+  else { p.root.position.set(slot.x, slot.y, TRAY_Z); p.root.scale.setScalar(layout.trayScale); }
 }
 
 function fillTray() {
@@ -600,11 +688,11 @@ function fillTray() {
     traySlots[i] = p;
     p.slot = i;
     p.status = 'tray';
-    p.mesh.visible = true;
+    p.root.visible = true;
     const slot = layout.slots[i];
-    p.mesh.position.set(slot.x, slot.y, TRAY_Z);
-    p.mesh.scale.setScalar(0.01);
-    p.mesh.rotation.z = 0;
+    p.root.position.set(slot.x, slot.y, TRAY_Z);
+    p.root.scale.setScalar(0.01);
+    p.root.rotation.set(0, 0, 0);
     animatePiece(p, slot.x, slot.y, TRAY_Z, layout.trayScale, 0.4, ease.outBack, null, delay);
     later(() => sfx.pop(), delay * 1000);
     delay += 0.06;
@@ -612,8 +700,9 @@ function fillTray() {
   requestRender();
 }
 
+// 換一批：托盤裡的拼圖放回 pool 最前面，下一批才會是真的新拼圖
 function shuffleBatch() {
-  if (drag) return;
+  if (drag || press) return;
   const inTray = traySlots.filter(Boolean);
   if (inTray.length === 0 || pool.length === 0) return;
   state.lastActionAt = now;
@@ -622,17 +711,19 @@ function shuffleBatch() {
     p.status = 'pool';
     p.slot = -1;
     stopAnim(p);
-    p.mesh.visible = false;
+    stopSettle(p);
+    p.root.visible = false;
   });
   traySlots = [];
-  pool = shuffle(pool.concat(inTray));
+  pool = shuffle(inTray).concat(pool);
   fillTray();
 }
 
-// ── Dragging ───────────────────────────────────────────────────────────────
+// ── Pointer: 點一下 / 拖曳 ─────────────────────────────────────────────────
 const raycaster = new THREE.Raycaster();
 const ndc = new THREE.Vector2();
-let drag = null;   // { piece, pointerId, pointer: Vector2, offset: Vector2, targetOffset: Vector2 }
+let press = null;  // 按下但還沒移動：{ piece, pointerId, cx, cy, world, pointerType }
+let drag = null;   // { piece, pointerId, pointer, offset, targetOffset, prev, vel }
 
 function pointerToWorld(e) {
   const rect = canvas.getBoundingClientRect();
@@ -644,6 +735,7 @@ function pointerToWorld(e) {
 
 function pickTrayPiece(world) {
   const candidates = traySlots.filter(Boolean).map(p => p.mesh);
+  scene.updateMatrixWorld();
   raycaster.setFromCamera(ndc, camera);
   const hit = raycaster.intersectObjects(candidates, false)[0];
   if (hit) return hit.object.userData.piece;
@@ -658,64 +750,161 @@ function pickTrayPiece(world) {
   return bestP;
 }
 
+// 按下時拼圖微微浮起放大，讓孩子知道拿到了
+function pressLift(p, down) {
+  const slot = layout.slots[p.slot];
+  if (!slot || p.status !== 'tray') return;
+  animatePiece(p, slot.x, slot.y, TRAY_Z + (down ? 0.3 : 0), layout.trayScale * (down ? 1.1 : 1), down ? 0.12 : 0.2, down ? ease.outCubic : ease.outBack);
+}
+
 canvas.addEventListener('pointerdown', (e) => {
-  if (drag || state.finished || !pieces.length) return;
+  if (press || drag || state.finished || !pieces.length) return;
   if (e.pointerType === 'mouse' && e.button !== 0) return;
   const world = pointerToWorld(e);
   const p = pickTrayPiece(world);
   if (!p) return;
   e.preventDefault();
   sfx.init();
-  sfx.grab();
-  stopAnim(p);
-  p.status = 'drag';
-  traySlots[p.slot] = null;
-  canvas.setPointerCapture(e.pointerId);
-  const offset = new THREE.Vector2(p.mesh.position.x - world.x, p.mesh.position.y - world.y);
-  // 觸控時把拼圖放在手指上方一點，才不會被手指擋住
-  const s = BOARD / state.grid;
-  const targetOffset = new THREE.Vector2(0, e.pointerType === 'touch' ? s * 0.55 : 0);
-  drag = { piece: p, pointerId: e.pointerId, pointer: world, offset, targetOffset };
+  press = { piece: p, pointerId: e.pointerId, cx: e.clientX, cy: e.clientY, world, pointerType: e.pointerType };
+  try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* 某些瀏覽器不支援 */ }
+  pressLift(p, true);
   clearHighlight();
   state.lastActionAt = now;
-  requestRender();
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!drag || e.pointerId !== drag.pointerId) return;
-  drag.pointer = pointerToWorld(e);
-  requestRender();
+  if (drag && e.pointerId === drag.pointerId) {
+    drag.pointer = pointerToWorld(e);
+    requestRender();
+  } else if (press && e.pointerId === press.pointerId) {
+    if (Math.hypot(e.clientX - press.cx, e.clientY - press.cy) > DRAG_THRESHOLD_PX) startDrag(pointerToWorld(e));
+  }
 });
 
 canvas.addEventListener('pointerup', (e) => {
-  if (!drag || e.pointerId !== drag.pointerId) return;
-  drag.pointer = pointerToWorld(e);
-  updateDrag(1);
-  releaseDrag();
+  if (drag && e.pointerId === drag.pointerId) {
+    // 放開時以手指位置為準（拼圖可能還在追手指），比較好放
+    drag.pointer = pointerToWorld(e);
+    drag.piece.root.position.x = drag.pointer.x + drag.offset.x;
+    drag.piece.root.position.y = drag.pointer.y + drag.offset.y;
+    releaseDrag();
+  } else if (press && e.pointerId === press.pointerId) {
+    const p = press.piece;
+    press = null;
+    tapPiece(p);
+  }
 });
 canvas.addEventListener('pointercancel', (e) => {
-  if (!drag || e.pointerId !== drag.pointerId) return;
-  returnToTray(drag.piece);
-  drag = null;
-  clearHighlight();
+  if (drag && e.pointerId === drag.pointerId) {
+    const p = drag.piece;
+    drag = null;
+    clearHighlight();
+    returnToTray(p);
+  } else if (press && e.pointerId === press.pointerId) {
+    const p = press.piece;
+    press = null;
+    pressLift(p, false);
+  }
 });
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
-function updateDrag(dt) {
-  if (!drag) return;
-  const p = drag.piece;
+function startDrag(world) {
+  const p = press.piece;
+  const startWorld = press.world;
+  const pointerType = press.pointerType;
+  const pointerId = press.pointerId;
+  press = null;
+  sfx.grab();
+  stopAnim(p);
+  stopSettle(p);
+  p.status = 'drag';
+  traySlots[p.slot] = null;
+  const R = p.root;
+  // 用按下時的位置算位移，拼圖不會突然跳到手指下
+  const offset = new THREE.Vector2(R.position.x - startWorld.x, R.position.y - startWorld.y);
+  // 觸控時把拼圖放在手指上方一點，才不會被手指擋住
+  const s = BOARD / state.grid;
+  const targetOffset = new THREE.Vector2(0, pointerType === 'touch' ? s * 0.55 : 0);
+  drag = {
+    piece: p, pointerId, pointer: world, offset, targetOffset,
+    prev: new THREE.Vector2(R.position.x, R.position.y), vel: new THREE.Vector2()
+  };
+  requestRender();
+}
+
+function tapPiece(p) {
+  if (p.status !== 'tray') return;
+  state.lastActionAt = now;
+  if (state.difficulty === 'hard') {
+    rotatePiece(p);
+    pressLift(p, false);
+  } else {
+    hopPiece(p);
+  }
+}
+
+// 困難模式：點一下順時針轉 90°
+function rotatePiece(p) {
+  p.turns++;
+  sfx.rotate();
   const m = p.mesh;
+  if (p.spin) tweens.delete(p.spin);
+  const from = m.rotation.z;
+  const to = -p.turns * Math.PI / 2;
+  p.spin = tween({
+    duration: 0.28, easing: ease.outBack,
+    update: k => { m.rotation.z = from + (to - from) * k; },
+    done: () => { m.rotation.z = to; p.spin = null; }
+  });
+}
+
+// 其他難度：點一下拼圖跳一下
+function hopPiece(p) {
+  stopAnim(p);
+  const slot = layout.slots[p.slot];
+  const R = p.root;
+  const s0 = R.scale.x, ts = layout.trayScale;
+  sfx.pop();
+  p.anim = tween({
+    duration: 0.4, easing: t => t,
+    update: k => {
+      R.position.set(slot.x, slot.y, TRAY_Z + Math.sin(k * Math.PI) * 0.8);
+      R.scale.setScalar(s0 + (ts - s0) * ease.outCubic(k));
+      R.rotation.z = Math.sin(k * Math.PI * 2) * 0.12 * (1 - k);
+    },
+    done: () => { p.anim = null; R.rotation.z = 0; }
+  });
+}
+
+const clamp = (v, a) => Math.max(-a, Math.min(a, v));
+
+function updateDrag(dt) {
+  if (!drag || dt <= 0) return;
+  const p = drag.piece;
+  const R = p.root;
   const k = 1 - Math.pow(0.0005, dt);          // 平滑跟隨（與更新率無關）
   drag.offset.lerp(drag.targetOffset, k);
   const x = drag.pointer.x + drag.offset.x;
   const y = drag.pointer.y + drag.offset.y;
-  m.position.set(x, y, m.position.z + (LIFT_Z - m.position.z) * k);
-  m.scale.setScalar(m.scale.x + (1.04 - m.scale.x) * k);
+  R.position.set(x, y, R.position.z + (LIFT_Z - R.position.z) * k);
+  R.scale.setScalar(R.scale.x + (1.04 - R.scale.x) * k);
 
-  // 靠近正確位置時，目標格子亮起
+  // 依拖曳速度讓拼圖傾斜、像被捏著一樣左右擺
+  const vk = 1 - Math.pow(0.002, dt);
+  drag.vel.x += ((x - drag.prev.x) / dt - drag.vel.x) * vk;
+  drag.vel.y += ((y - drag.prev.y) / dt - drag.vel.y) * vk;
+  drag.prev.set(x, y);
+  R.rotation.set(
+    clamp(-drag.vel.y * 0.035, 0.45),
+    clamp(drag.vel.x * 0.035, 0.45),
+    clamp(-drag.vel.x * 0.03, 0.35)
+  );
+
+  // 靠近正確位置時，目標格子亮起；方向不對時變橘色
   const near = Math.hypot(x - homeX(p), y - homeY(p)) < snapDistance();
-  if (near && highlightMode !== 'near') setHighlight(p, 'near');
-  else if (!near && highlightMode === 'near') clearHighlight();
+  const mode = near ? (rotOf(p) === 0 ? 'near' : 'wrong') : null;
+  if (mode && highlightMode !== mode) setHighlight(p, mode);
+  else if (!mode && (highlightMode === 'near' || highlightMode === 'wrong')) clearHighlight();
 }
 
 function snapDistance() {
@@ -724,21 +913,25 @@ function snapDistance() {
 
 function releaseDrag() {
   const p = drag.piece;
-  const dx = p.mesh.position.x - homeX(p);
-  const dy = p.mesh.position.y - homeY(p);
+  const dx = p.root.position.x - homeX(p);
+  const dy = p.root.position.y - homeY(p);
+  if (canvas.hasPointerCapture && drag.pointerId != null && canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
   drag = null;
   clearHighlight();
   state.lastActionAt = now;
-  if (Math.hypot(dx, dy) < snapDistance()) lockPiece(p);
+  const near = Math.hypot(dx, dy) < snapDistance();
+  if (near && rotOf(p) === 0) lockPiece(p);
   else {
+    if (near) toast('轉一轉方向再放 ↻');
     sfx.drop();
     returnToTray(p);
   }
 }
 
 function cancelDrag() {
+  press = null;
   if (!drag) return;
-  if (canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
+  if (drag.pointerId != null && canvas.hasPointerCapture(drag.pointerId)) canvas.releasePointerCapture(drag.pointerId);
   drag = null;
 }
 
@@ -746,9 +939,7 @@ function returnToTray(p) {
   p.status = 'tray';
   traySlots[p.slot] = p;
   const slot = layout.slots[p.slot];
-  // 輕輕晃一下再回去，不用錯誤音效
-  const m = p.mesh;
-  tween({ duration: 0.45, easing: t => t, update: k => { m.rotation.z = Math.sin(k * Math.PI * 3) * 0.12 * (1 - k); }, done: () => { m.rotation.z = 0; } });
+  settle(p, 0.12);   // 輕輕晃一下再回去，不用錯誤音效
   animatePiece(p, slot.x, slot.y, TRAY_Z, layout.trayScale, 0.45, ease.outBack);
 }
 
@@ -757,10 +948,11 @@ function lockPiece(p) {
   traySlots[p.slot] = null;
   p.slot = -1;
   sfx.snap();
+  settle(p, 0);
   animatePiece(p, homeX(p), homeY(p), BOARD_Z, 1, 0.22, ease.outCubic, () => {
     // 放好時輕彈一下
-    const m = p.mesh;
-    tween({ duration: 0.25, easing: t => t, update: k => { m.scale.setScalar(1 + Math.sin(k * Math.PI) * 0.06); }, done: () => m.scale.setScalar(1) });
+    const R = p.root;
+    p.anim = tween({ duration: 0.25, easing: t => t, update: k => { R.scale.setScalar(1 + Math.sin(k * Math.PI) * 0.06); }, done: () => { R.scale.setScalar(1); p.anim = null; } });
     burst(homeX(p), homeY(p));
   });
   state.piecesPlaced++;
@@ -789,13 +981,14 @@ function clearHighlight() {
 
 function updateHighlight() {
   // 太久沒有動作：提示一片拼圖該放哪裡
-  if (!highlightMode && !drag && !state.finished && pieces.length && state.timerRunning && now - state.lastActionAt > 15000) {
+  if (!highlightMode && !drag && !press && !state.finished && pieces.length && state.timerRunning && now - state.lastActionAt > 15000) {
     const candidates = traySlots.filter(p => p && !p.anim);
     if (candidates.length) {
       const p = candidates[Math.floor(Math.random() * candidates.length)];
       setHighlight(p, 'hint');
-      const m = p.mesh;
-      tween({ duration: 0.8, easing: t => t, update: k => { m.rotation.z = Math.sin(k * Math.PI * 4) * 0.15 * (1 - k); }, done: () => { m.rotation.z = 0; } });
+      stopSettle(p);
+      const R = p.root;
+      p.settle = tween({ duration: 0.8, easing: t => t, update: k => { R.rotation.z = Math.sin(k * Math.PI * 4) * 0.15 * (1 - k); }, done: () => { R.rotation.z = 0; p.settle = null; } });
       state.lastActionAt = now;
     }
   }
@@ -803,6 +996,9 @@ function updateHighlight() {
   if (highlightMode === 'near') {
     highlightMaterial.color.setHex(0xfff59d);
     highlightMaterial.opacity = 0.45 + Math.sin(now / 120) * 0.1;
+  } else if (highlightMode === 'wrong') {
+    highlightMaterial.color.setHex(0xffab6e);
+    highlightMaterial.opacity = 0.4 + Math.sin(now / 90) * 0.12;
   } else if (highlightMode === 'hint') {
     highlightMaterial.color.setHex(0xffc107);
     highlightMaterial.opacity = 0.25 + Math.sin(now / 160) * 0.25;
@@ -839,9 +1035,8 @@ function burst(x, y, count = 16, spread = 1) {
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const pxPerUnit = renderer.getSize(new THREE.Vector2()).y / layout.viewH;
   const mat = new THREE.PointsMaterial({
-    map: sparkleTexture, size: Math.max(8, 0.45 * pxPerUnit), transparent: true, depthWrite: false,
+    map: sparkleTexture, size: Math.max(8, 0.45 * pxPerUnit()), transparent: true, depthWrite: false,
     blending: THREE.AdditiveBlending, opacity: 1
   });
   const points = new THREE.Points(geo, mat);
@@ -872,6 +1067,339 @@ function updateParticles(dt) {
   });
 }
 
+// ── Forest background ──────────────────────────────────────────────────────
+// 剪紙風的樹在畫面底部和兩側輕輕搖，落葉飄下，光點忽明忽暗
+const FOREST_Z = -1;
+const LEAF_Z = 1.8;             // 在拼圖板與托盤上面、拖曳中的拼圖下面
+const forestGroup = new THREE.Group();
+forestGroup.position.z = FOREST_Z;
+scene.add(forestGroup);
+
+const treeLayerGeo = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(-0.5, 0); s.lineTo(0.5, 0); s.lineTo(0, 1); s.closePath();
+  return new THREE.ShapeGeometry(s);
+})();
+const trunkGeo = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
+const hillGeo = new THREE.CircleGeometry(1, 48);
+const treeMats = [0x9ccc9f, 0xb3dbab, 0x88c08f, 0xc2e2b4].map(c => new THREE.MeshBasicMaterial({ color: c }));
+const trunkMat = new THREE.MeshBasicMaterial({ color: 0xc9b49c });
+const hillMats = [new THREE.MeshBasicMaterial({ color: 0xcfe8c6 }), new THREE.MeshBasicMaterial({ color: 0xbfe0b6 })];
+let forestTrees = [];
+
+function makeTree(h, shade) {
+  const g = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+  trunk.scale.set(h * 0.08, h * 0.24, 1);
+  g.add(trunk);
+  for (let i = 0; i < 3; i++) {
+    const layer = new THREE.Mesh(treeLayerGeo, treeMats[(shade + i) % treeMats.length]);
+    layer.scale.set(h * (0.64 - i * 0.14), h * 0.42, 1);
+    layer.position.set(0, h * (0.16 + i * 0.2), 0.002 * (i + 1));
+    g.add(layer);
+  }
+  g.userData = { speed: 0.6 + Math.random() * 0.5, phase: Math.random() * Math.PI * 2, amp: 0.025 + Math.random() * 0.025 };
+  return g;
+}
+
+function buildForest() {
+  forestTrees.forEach(t => forestGroup.remove(t));
+  forestTrees = [];
+  const { viewW, viewH } = layout;
+  const bottom = -viewH / 2;
+
+  // 遠山
+  [[-viewW * 0.25, 0], [viewW * 0.3, 1]].forEach(([x, i]) => {
+    const hill = new THREE.Mesh(hillGeo, hillMats[i]);
+    hill.scale.set(viewW * 0.55, 2.4 + i * 0.6, 1);
+    hill.position.set(x, bottom, -0.05 + i * 0.01);
+    forestGroup.add(hill);
+    forestTrees.push(hill);
+  });
+
+  // 底部一排樹，兩側各一棵高的
+  let x = -viewW / 2 - 0.4;
+  let i = 0;
+  while (x < viewW / 2 + 0.6) {
+    const tree = makeTree(2.2 + Math.random() * 1.8, i);
+    tree.position.set(x, bottom - 0.2, 0.01 * (i % 3));
+    forestGroup.add(tree);
+    forestTrees.push(tree);
+    x += 1.4 + Math.random() * 1.2;
+    i++;
+  }
+  [-1, 1].forEach(side => {
+    const tree = makeTree(4.5 + Math.random(), i++);
+    tree.position.set(side * (viewW / 2 - 0.1), bottom - 0.2, 0.04);
+    forestGroup.add(tree);
+    forestTrees.push(tree);
+  });
+
+  leaves.visible = !reduceMotion;
+  twinkles.visible = !reduceMotion;
+  leafState.forEach(l => resetLeaf(l, true));
+  const pos = twinkles.geometry.attributes.position;
+  twinkleState.forEach((s, j) => {
+    s.x = (Math.random() - 0.5) * viewW;
+    s.y = (Math.random() - 0.5) * viewH;
+    pos.setXYZ(j, s.x, s.y, 0);
+  });
+  pos.needsUpdate = true;
+  twinkleMat.size = Math.max(6, 0.32 * pxPerUnit());
+  updateForest(now / 1000, 0);
+}
+
+// 落葉：一個 InstancedMesh 畫全部葉子
+const LEAF_COUNT = 10;
+const leafGeo = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.5);
+  s.quadraticCurveTo(0.45, -0.1, 0, 0.5);
+  s.quadraticCurveTo(-0.45, -0.1, 0, -0.5);
+  return new THREE.ShapeGeometry(s, 6);
+})();
+const leafMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+const leaves = new THREE.InstancedMesh(leafGeo, leafMat, LEAF_COUNT);
+leaves.frustumCulled = false;
+leaves.position.z = LEAF_Z;
+leaves.visible = false;
+scene.add(leaves);
+const leafColors = [0xffb74d, 0xff8a65, 0xffd54f, 0xaed581, 0xf48fb1];
+const leafState = [];
+for (let i = 0; i < LEAF_COUNT; i++) {
+  leaves.setColorAt(i, new THREE.Color(leafColors[i % leafColors.length]));
+  leafState.push({ x: 0, y: 0, baseX: 0, vy: 0, phase: 0, spin: 0, size: 0, sway: 0 });
+}
+const leafDummy = new THREE.Object3D();
+
+function resetLeaf(l, anywhere) {
+  const { viewW, viewH } = layout;
+  l.baseX = (Math.random() - 0.5) * viewW;
+  l.y = anywhere ? (Math.random() - 0.5) * viewH : viewH / 2 + 0.6;
+  l.vy = 0.45 + Math.random() * 0.45;
+  l.phase = Math.random() * Math.PI * 2;
+  l.spin = (Math.random() - 0.5) * 1.6;
+  l.size = 0.22 + Math.random() * 0.14;
+  l.sway = 0.5 + Math.random() * 0.6;
+}
+
+// 光點：每個點自己的透明度（RGBA 頂點色）
+const TWINKLE_COUNT = 14;
+const twinkleGeo = new THREE.BufferGeometry();
+twinkleGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 3), 3));
+twinkleGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 4), 4));
+const twinkleMat = new THREE.PointsMaterial({ map: sparkleTexture, vertexColors: true, transparent: true, depthWrite: false, size: 16 });
+const twinkles = new THREE.Points(twinkleGeo, twinkleMat);
+twinkles.frustumCulled = false;
+twinkles.position.z = LEAF_Z - 0.1;
+twinkles.visible = false;
+scene.add(twinkles);
+const twinkleState = Array.from({ length: TWINKLE_COUNT }, () => ({
+  x: 0, y: 0, phase: Math.random() * Math.PI * 2, speed: 1.2 + Math.random() * 1.6, drift: Math.random() * Math.PI * 2
+}));
+
+function updateForest(t, dt) {
+  if (!layout) return;
+  forestTrees.forEach(g => {
+    if (g.userData.speed) g.rotation.z = Math.sin(t * g.userData.speed + g.userData.phase) * g.userData.amp;
+  });
+  if (reduceMotion) return;
+  const { viewH } = layout;
+  leafState.forEach((l, i) => {
+    l.y -= l.vy * dt;
+    if (l.y < -viewH / 2 - 0.6) resetLeaf(l, false);
+    const x = l.baseX + Math.sin(t * l.sway + l.phase) * 0.7;
+    const flip = Math.abs(Math.cos(t * 1.7 + l.phase));     // 假裝翻面：寬度忽寬忽窄
+    leafDummy.position.set(x, l.y, 0);
+    leafDummy.rotation.set(0, 0, t * l.spin + l.phase);
+    leafDummy.scale.set(l.size * (0.25 + 0.75 * flip), l.size, 1);
+    leafDummy.updateMatrix();
+    leaves.setMatrixAt(i, leafDummy.matrix);
+  });
+  leaves.instanceMatrix.needsUpdate = true;
+
+  const pos = twinkleGeo.attributes.position;
+  const col = twinkleGeo.attributes.color;
+  twinkleState.forEach((s, i) => {
+    pos.setXY(i, s.x + Math.sin(t * 0.3 + s.drift) * 0.4, s.y + Math.cos(t * 0.25 + s.drift) * 0.3);
+    const a = Math.max(0, Math.sin(t * s.speed + s.phase)) * 0.85;
+    col.setXYZW(i, 1, 0.95, 0.6, a);
+  });
+  pos.needsUpdate = true;
+  col.needsUpdate = true;
+}
+
+// ── 完成時的亮光 ───────────────────────────────────────────────────────────
+const shineTexture = (() => {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 4;
+  const g = c.getContext('2d');
+  const grad = g.createLinearGradient(0, 0, 128, 0);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.5, 'rgba(255,255,240,1)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 4);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+})();
+const shineClip = [0, 1, 2, 3].map(() => new THREE.Plane());
+const shineMat = new THREE.MeshBasicMaterial({
+  map: shineTexture, transparent: true, depthWrite: false, depthTest: false,
+  blending: THREE.AdditiveBlending, opacity: 0, clippingPlanes: shineClip
+});
+const shineMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 30), shineMat);
+shineMesh.visible = false;
+shineMesh.renderOrder = 10;
+scene.add(shineMesh);
+
+function shineSweep(duration) {
+  const bx = layout.board.x, by = layout.board.y, h = BOARD / 2;
+  shineClip[0].set(new THREE.Vector3(1, 0, 0), -(bx - h));
+  shineClip[1].set(new THREE.Vector3(-1, 0, 0), bx + h);
+  shineClip[2].set(new THREE.Vector3(0, 1, 0), -(by - h));
+  shineClip[3].set(new THREE.Vector3(0, -1, 0), by + h);
+  shineMesh.rotation.z = -0.5;
+  shineMesh.visible = true;
+  sfx.shine();
+  tween({
+    duration, easing: ease.inOutSine,
+    update: k => {
+      shineMesh.position.set(bx - h - 4 + (BOARD + 8) * k, by, BOARD_Z + 1.5);
+      shineMat.opacity = Math.sin(k * Math.PI) * 0.9;
+    },
+    done: () => { shineMesh.visible = false; }
+  });
+}
+
+// ── Toast ──────────────────────────────────────────────────────────────────
+let toastTimer = null;
+function toast(msg, ms = 2200) {
+  toastEl.textContent = msg;
+  toastEl.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, ms);
+}
+function hideToast() {
+  clearTimeout(toastTimer);
+  toastEl.classList.remove('show');
+}
+
+// ── 動物圖鑑 & 星星 ────────────────────────────────────────────────────────
+const COLLECTION_KEY = 'forest_puzzle_collection_v1';
+
+function loadCollection() {
+  try {
+    const data = JSON.parse(localStorage.getItem(COLLECTION_KEY) || '{}');
+    return data && typeof data === 'object' ? data : {};
+  } catch (_) { return {}; }
+}
+function saveCollection(data) {
+  try { localStorage.setItem(COLLECTION_KEY, JSON.stringify(data)); } catch (_) { /* 無痕模式等情況存不了 */ }
+}
+
+function starsFor(difficulty, seconds) {
+  const [three, two] = STAR_TIMES[difficulty] || STAR_TIMES.easy;
+  return seconds <= three ? 3 : seconds <= two ? 2 : 1;
+}
+const maxStars = (rec) => Math.max(0, ...Object.values((rec && rec.stars) || {}));
+
+function recordResult() {
+  const coll = loadCollection();
+  const url = state.imageUrl;
+  const diff = state.difficulty;
+  const sec = state.timeElapsed;
+  const stars = starsFor(diff, sec);
+  const isNew = !coll[url];
+  const rec = coll[url] || { stars: {}, best: {} };
+  const prevStars = rec.stars[diff] || 0;
+  const prevBest = rec.best[diff];
+  rec.stars[diff] = Math.max(prevStars, stars);
+  if (prevBest == null || sec < prevBest) rec.best[diff] = sec;
+  coll[url] = rec;
+  saveCollection(coll);
+  return {
+    stars, isNew,
+    starUp: !isNew && stars > prevStars,
+    newRecord: !isNew && prevBest != null && sec < prevBest,
+    animal: animalOf(url)
+  };
+}
+
+function collectionMessage(r) {
+  const a = r.animal;
+  if (r.isNew) return `🎉 新朋友「${a.name}」${a.emoji} 加入圖鑑！`;
+  if (r.starUp) return `⭐ ${a.name}的${DIFF_LABEL[state.difficulty]}星星變多了！`;
+  if (r.newRecord) return `⏱️ 新紀錄！比上次更快了！`;
+  return `${a.emoji} ${a.name}很開心見到你！`;
+}
+
+function updateCollectionCount() {
+  const coll = loadCollection();
+  const n = localImages.filter(u => coll[u]).length;
+  document.getElementById('collection-count').textContent = `${n}/${localImages.length}`;
+}
+
+function renderCollection() {
+  const coll = loadCollection();
+  let found = 0, totalStars = 0;
+  collectionGrid.innerHTML = '';
+  ANIMALS.forEach(a => {
+    const rec = coll[a.file];
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'collection-card' + (rec ? '' : ' locked');
+    if (rec) {
+      found++;
+      Object.values(rec.stars || {}).forEach(n => { totalStars += n; });
+      const best = maxStars(rec);
+      const img = document.createElement('img');
+      img.src = a.file;
+      img.alt = a.name;
+      img.loading = 'lazy';
+      const name = document.createElement('div');
+      name.className = 'card-name';
+      name.textContent = a.name;
+      const stars = document.createElement('div');
+      stars.className = 'card-stars';
+      stars.textContent = '★'.repeat(best) + '☆'.repeat(3 - best);
+      card.append(img, name, stars);
+      card.addEventListener('click', () => openZoom(a.file));
+    } else {
+      card.disabled = true;
+      const q = document.createElement('div');
+      q.className = 'card-mystery';
+      q.textContent = '?';
+      const name = document.createElement('div');
+      name.className = 'card-name';
+      name.textContent = '？？？';
+      card.append(q, name);
+    }
+    collectionGrid.appendChild(card);
+  });
+  document.getElementById('collection-progress').textContent = `${found}/${ANIMALS.length}`;
+  document.getElementById('collection-star-total').textContent = totalStars;
+}
+
+function openCollection(from) {
+  state.collectionReturn = from;
+  renderCollection();
+  showScreen('collection');
+}
+
+function playStars(n) {
+  document.querySelectorAll('#star-row .star').forEach((el, i) => {
+    el.classList.remove('on');
+    void el.offsetWidth;            // 重新觸發動畫
+    if (i < n) {
+      el.style.animationDelay = `${0.3 + i * 0.3}s`;
+      el.classList.add('on');
+      later(() => sfx.star(i), (300 + i * 300));
+    }
+  });
+}
+
 // ── Game flow ──────────────────────────────────────────────────────────────
 const loader = new THREE.TextureLoader();
 function loadTexture(url) {
@@ -884,10 +1412,14 @@ function loadTexture(url) {
   });
 }
 
+// 優先挑還沒收集的動物；全收集了就挑這個難度還沒拿到三顆星的
 function pickImage() {
-  let url;
-  do { url = localImages[Math.floor(Math.random() * localImages.length)]; }
-  while (localImages.length > 1 && url === state.lastImageUrl);
+  const coll = loadCollection();
+  let candidates = localImages.filter(u => !coll[u]);
+  if (!candidates.length) candidates = localImages.filter(u => (coll[u].stars[state.difficulty] || 0) < 3);
+  if (!candidates.length) candidates = localImages.slice();
+  if (candidates.length > 1) candidates = candidates.filter(u => u !== state.lastImageUrl);
+  const url = candidates[Math.floor(Math.random() * candidates.length)];
   state.lastImageUrl = url;
   return url;
 }
@@ -905,6 +1437,7 @@ async function startGame(difficulty) {
   state.piecesPlaced = 0;
   state.timeElapsed = 0;
   state.finished = false;
+  state.lastResult = null;
   state.imageUrl = pickImage();
   updateTimerDisplay();
 
@@ -936,6 +1469,8 @@ async function startGame(difficulty) {
     if (token !== state.gameToken) return;
     startTimer();
     state.lastActionAt = now;
+    if (difficulty === 'hard') toast('先拼外框喔！\n點一下拼圖可以轉方向 ↻', 3600);
+    else if (difficulty === 'medium') toast('先拼外框喔！', 2400);
   });
 }
 
@@ -993,33 +1528,57 @@ function win() {
   sfx.cheer();
   ghostMesh.visible = false;
   clearHighlight();
+  hideToast();
+  const result = recordResult();
+  state.lastResult = result;
 
-  // 拼圖由左上往右下依序跳一下，再整盤輕輕放大
+  // 拼圖由左上往右下一片片翻面（每片繞自己的中心轉一圈，翻起時抬高避免穿進木框）
+  const s = BOARD / state.grid;
+  const FLIP = 0.7, STEP = 0.05;
   pieces.forEach(p => {
-    const m = p.mesh;
-    tween({
-      duration: 0.5, delay: (p.r + p.c) * 0.06, easing: t => t,
-      update: k => { m.position.z = BOARD_Z + Math.sin(k * Math.PI) * 0.9; }
+    stopSettle(p);
+    stopAnim(p);
+    const R = p.root;
+    R.rotation.set(0, 0, 0);
+    R.scale.setScalar(1);
+    R.position.set(homeX(p), homeY(p), BOARD_Z);
+    p.anim = tween({
+      duration: FLIP, delay: (p.r + p.c) * STEP, easing: ease.inOutSine,
+      update: k => {
+        const a = k * Math.PI * 2;
+        R.rotation.y = a;
+        R.position.z = BOARD_Z + Math.abs(Math.sin(a)) * s * 0.55 + Math.sin(k * Math.PI) * 0.5;
+      },
+      done: () => { R.rotation.y = 0; R.position.z = BOARD_Z; p.anim = null; }
     });
   });
-  const waveTime = (state.grid * 2 - 2) * 0.06 + 0.5;
+  later(() => sfx.whoosh(), 0);
+  const waveTime = (state.grid * 2 - 2) * STEP + FLIP;
+  const SHINE = 0.85;
+  later(() => shineSweep(SHINE), (waveTime + 0.1) * 1000);
   later(() => {
     burst(layout.board.x, layout.board.y, 40, 2.2);
     tween({ duration: 0.6, easing: ease.outBack, update: k => boardGroup.scale.setScalar(1 + 0.03 * Math.sin(k * Math.PI)) });
-  }, waveTime * 1000);
+    fireworks();
+    bounceAnimalCelebration();
+  }, (waveTime + 0.1 + SHINE * 0.6) * 1000);
 
-  fireworks();
-  bounceAnimalCelebration();
   document.getElementById('final-time').textContent = timerDisplay.textContent;
   document.getElementById('final-image').src = state.imageUrl;
   document.getElementById('celebration-bg').style.backgroundImage = `url(${state.imageUrl})`;
+  document.getElementById('collect-msg').textContent = collectionMessage(result);
+  document.querySelectorAll('#star-row .star').forEach(el => el.classList.remove('on'));
+  updateCollectionCount();
   if (window.NickBlogProgress) {
     const level = { easy: 1, medium: 2, hard: 3 }[state.difficulty] || 1;
     window.NickBlogProgress.record('puzzle', {
-      event: 'complete', level, score: Math.max(1, 600 - state.timeElapsed), seconds: state.timeElapsed
+      event: 'complete', level, score: Math.max(1, 600 - state.timeElapsed), seconds: state.timeElapsed, stars: result.stars
     });
   }
-  later(() => showScreen('celebration'), 1800 + waveTime * 1000);
+  later(() => {
+    showScreen('celebration');
+    playStars(result.stars);
+  }, (waveTime + 0.1 + SHINE + 1.4) * 1000);
 }
 
 function bounceAnimalCelebration() {
@@ -1068,6 +1627,7 @@ function showScreen(name) {
   screens[name].classList.remove('hidden-overlay');
   if (name !== 'celebration') screens.celebration.classList.add('hidden-overlay');
   screens[name].classList.add('active');
+  if (name === 'menu') updateCollectionCount();
 }
 
 // ── UI events ──────────────────────────────────────────────────────────────
@@ -1101,24 +1661,43 @@ document.getElementById('btn-menu').addEventListener('click', () => {
   leaveGame();
   showScreen('menu');
 });
+document.getElementById('btn-collection').addEventListener('click', () => {
+  sfx.init();
+  sfx.click();
+  openCollection('menu');
+});
+document.getElementById('btn-celebration-collection').addEventListener('click', () => {
+  sfx.click();
+  openCollection('celebration');
+});
+document.getElementById('btn-collection-back').addEventListener('click', () => {
+  sfx.click();
+  if (state.collectionReturn === 'celebration' && state.finished) {
+    showScreen('celebration');
+    playStars(state.lastResult ? state.lastResult.stars : 0);
+  } else {
+    showScreen('menu');
+  }
+});
 btnShuffle.addEventListener('click', () => {
   sfx.init();
   sfx.click();
   shuffleBatch();
 });
 
+function openZoom(url) {
+  enlargedImg.src = url;
+  zoomModal.classList.remove('hidden-overlay');
+  zoomModal.classList.add('active');
+  sfx.init();
+  sfx.grab();
+}
 const closeZoom = () => {
   zoomModal.classList.add('hidden-overlay');
   zoomModal.classList.remove('active');
   sfx.drop();
 };
-document.getElementById('reference-image').addEventListener('click', () => {
-  enlargedImg.src = state.imageUrl;
-  zoomModal.classList.remove('hidden-overlay');
-  zoomModal.classList.add('active');
-  sfx.init();
-  sfx.grab();
-});
+document.getElementById('reference-image').addEventListener('click', () => openZoom(state.imageUrl));
 zoomModal.addEventListener('click', closeZoom);
 document.querySelector('.close-zoom').addEventListener('click', (e) => { e.stopPropagation(); closeZoom(); });
 
@@ -1138,7 +1717,11 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', onRe
 new ResizeObserver(() => { if (screens.game.classList.contains('active')) onResize(); }).observe(stage);
 
 scaleApp();
+updateCollectionCount();
 
 // 測試用掛勾（不影響遊戲）
-window.__puzzle = { state, get pieces() { return pieces; }, get layout() { return layout; }, buildEdges, pieceContour, edgePoints };
+window.__puzzle = {
+  state, get pieces() { return pieces; }, get layout() { return layout; }, get pool() { return pool; },
+  buildEdges, pieceContour, edgePoints, rotOf, starsFor, loadCollection, COLLECTION_KEY
+};
 })();
