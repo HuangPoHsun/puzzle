@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/shared/site-shell.css?v=2">
   <!-- Google Fonts: Nunito for a playful round look -->
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=26">
+  <link rel="stylesheet" href="style.css?v=27">
   <!-- canvas-confetti for gorgeous effects -->
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
 </head>
@@ -27,6 +27,7 @@
   <div id="app">
     <!-- Main Menu -->
     <section id="screen-menu" class="screen active">
+      <div id="menu-forest" class="menu-forest" aria-hidden="true"></div>
       <h1 class="game-title">森林拼圖<br><span>Forest Puzzle</span></h1>
       <p class="subtitle">選一個難度開始吧！</p>
       <div class="difficulty-buttons">
@@ -47,6 +48,7 @@
       <!-- Header: 返回 | 計時器 | 縮圖 -->
       <header class="game-header">
         <button id="btn-back" class="btn btn-small">⬅ 返回</button>
+        <button id="btn-hint" class="btn btn-hint" title="提示一片拼圖的位置">💡</button>
         <div class="timer">⏱ <span id="time-display">00:00</span></div>
         <div class="reference-image" id="reference-image">
           <img src="" alt="目標圖片" id="img-reference">
@@ -114,7 +116,7 @@
 
   <!-- three.js r187（MIT），打包成單一檔案放在 vendor/，不依賴外部 CDN -->
   <script src="vendor/three.min.js?v=187"></script>
-  <script src="script.js?v=42"></script>
+  <script src="script.js?v=43"></script>
   <script src="/shared/site-manager.js?v=2"></script>
 </body>
 </html>

@@ -23,6 +23,7 @@ const isMuted = () => !!(window.NickBlogProgress && window.NickBlogProgress.isMu
 
 const sfx = {
   init() {
+    speech.unlock();
     try {
       if (!audioCtx && AudioCtx) audioCtx = new AudioCtx();
       if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
@@ -70,6 +71,42 @@ window.addEventListener('nickblog:mute-changed', (e) => {
   if (e.detail && e.detail.muted) bgmAudio.pause();
   else if (screens.game.classList.contains('active')) bgmAudio.play().catch(() => {});
 });
+
+// 念出動物名字：用瀏覽器內建語音，不用另外錄音
+const speech = {
+  voice: null,
+  unlocked: false,
+  supported: typeof window.speechSynthesis !== 'undefined' && typeof window.SpeechSynthesisUtterance !== 'undefined',
+  pickVoice() {
+    if (!this.supported) return;
+    const voices = window.speechSynthesis.getVoices() || [];
+    this.voice = voices.find(v => /zh[-_]TW/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang)) || null;
+  },
+  // iOS 要在第一次點擊時先講一句（空的）才會放行之後的語音
+  unlock() {
+    if (!this.supported || this.unlocked) return;
+    this.unlocked = true;
+    try { const u = new SpeechSynthesisUtterance(''); u.volume = 0; window.speechSynthesis.speak(u); } catch (_) { /* 靜默 */ }
+  },
+  say(text) {
+    if (!this.supported || isMuted()) return;
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      if (this.voice) u.voice = this.voice;
+      u.lang = this.voice ? this.voice.lang : 'zh-TW';
+      u.rate = 0.9;
+      u.pitch = 1.15;
+      window.speechSynthesis.speak(u);
+    } catch (_) { /* 不支援就算了 */ }
+  },
+  stop() { if (this.supported) try { window.speechSynthesis.cancel(); } catch (_) { /* 靜默 */ } }
+};
+if (speech.supported) {
+  speech.pickVoice();
+  if (window.speechSynthesis.addEventListener) window.speechSynthesis.addEventListener('voiceschanged', () => speech.pickVoice());
+}
+window.addEventListener('nickblog:mute-changed', (e) => { if (e.detail && e.detail.muted) speech.stop(); });
 
 // ── scaleApp() ─────────────────────────────────────────────────────────────
 // Design-big, scale-down: always ≤ 1, never upscale.
@@ -143,6 +180,7 @@ const state = {
   finished: false,
   lastActionAt: 0,
   lastResult: null,
+  hintsUsed: 0,
   collectionReturn: 'menu'
 };
 
@@ -259,8 +297,16 @@ const ghostMesh = new THREE.Mesh(new THREE.PlaneGeometry(BOARD, BOARD), ghostMat
 ghostMesh.position.z = BOARD_Z + 0.002;
 boardGroup.add(ghostMesh);
 
-const outlineMaterial = new THREE.LineBasicMaterial({ color: 0x4f7d52, transparent: true, opacity: 0.35, depthWrite: false });
+const outlineMaterial = new THREE.LineBasicMaterial({ color: 0x4f7d52, transparent: true, opacity: 0.35, depthWrite: false, vertexColors: true });
 let outlineMesh = null;
+let seamEdges = [];   // 每條內部接縫：{ start, count, a, b, alpha, tw }，兩邊都拼好就淡掉
+
+// 完成時蓋上一張完整的圖，看起來像一整張畫（拼圖片的斜角接縫就看不到了）
+const seamlessMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false });
+const seamlessMesh = new THREE.Mesh(new THREE.PlaneGeometry(BOARD, BOARD), seamlessMaterial);
+seamlessMesh.visible = false;
+seamlessMesh.renderOrder = 4;
+boardGroup.add(seamlessMesh);
 
 // 目標提示：拖到正確位置附近時亮起、太久沒動作時閃爍
 const highlightMaterial = new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0, depthWrite: false });
@@ -373,7 +419,25 @@ let pieces = [];            // 全部拼圖片
 let pool = [];              // 還沒放進托盤的（從尾端取出）
 let traySlots = [];         // 托盤格子 → piece | null
 let pieceFaceMaterial = null;
-const pieceSideMaterial = new THREE.MeshStandardMaterial({ color: 0xf3e6c8, roughness: 0.75 });
+const pieceSideMaterial = new THREE.MeshStandardMaterial({ color: 0xf7ecd2, roughness: 0.6 });
+
+// 紙板紋理：很淡的凹凸，讓正面在光線下有紙的質感
+const paperTexture = (() => {
+  const N = 32;
+  const data = new Uint8Array(N * N * 4);
+  for (let i = 0; i < N * N; i++) {
+    const v = 110 + Math.floor(Math.random() * 90);
+    data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = v;
+    data[i * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearFilter;
+  tex.repeat.set(4, 4);
+  tex.needsUpdate = true;
+  return tex;
+})();
 let currentTexture = null;
 let layout = null;
 
@@ -383,7 +447,11 @@ function createPieces(texture) {
   const grid = state.grid;
   const s = BOARD / grid;
   const edges = buildEdges(grid);
-  pieceFaceMaterial = new THREE.MeshBasicMaterial({ map: texture });
+  // 正面受光：拿起、傾斜、被影子遮到時亮度會變；emissive 補一點亮度，讓原圖顏色不會變暗
+  pieceFaceMaterial = new THREE.MeshStandardMaterial({
+    map: texture, emissiveMap: texture, emissive: 0xffffff, emissiveIntensity: 0.18,
+    roughness: 0.55, metalness: 0, bumpMap: paperTexture, bumpScale: 0.015
+  });
   const bevel = s * 0.028;
   const rotate = state.difficulty === 'hard';
 
@@ -428,11 +496,17 @@ function createPieces(texture) {
 
   // 拼圖線（只畫內部的凹凸邊，外框由木框表現）
   const segs = [];
-  const pushLine = (pts) => { for (let i = 0; i < pts.length - 1; i++) segs.push(pts[i][0], pts[i][1], 0, pts[i + 1][0], pts[i + 1][1], 0); };
-  for (let r = 1; r < grid; r++) for (let c = 0; c < grid; c++) pushLine(edges.h[r][c]);
-  for (let r = 0; r < grid; r++) for (let c = 1; c < grid; c++) pushLine(edges.v[r][c]);
+  seamEdges = [];
+  const pushEdge = (pts, a, b) => {
+    const start = segs.length / 3;
+    for (let i = 0; i < pts.length - 1; i++) segs.push(pts[i][0], pts[i][1], 0, pts[i + 1][0], pts[i + 1][1], 0);
+    seamEdges.push({ start, count: segs.length / 3 - start, a, b, alpha: 1, tw: null });
+  };
+  for (let r = 1; r < grid; r++) for (let c = 0; c < grid; c++) pushEdge(edges.h[r][c], (r - 1) * grid + c, r * grid + c);
+  for (let r = 0; r < grid; r++) for (let c = 1; c < grid; c++) pushEdge(edges.v[r][c], r * grid + c - 1, r * grid + c);
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(segs, 3));
+  lineGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(segs.length / 3 * 4).fill(1), 4));
   outlineMesh = new THREE.LineSegments(lineGeo, outlineMaterial);
   outlineMesh.position.z = BOARD_Z + 0.003;
   boardGroup.add(outlineMesh);
@@ -451,13 +525,16 @@ function disposeGame() {
   hideToast();
   tweens.clear();
   shineMesh.visible = false;
+  seamlessMesh.visible = false;
+  seamlessMaterial.map = null;
+  seamEdges = [];
   particles.forEach(p => { scene.remove(p.points); p.points.geometry.dispose(); p.points.material.dispose(); });
   particles = [];
   pieces.forEach(p => { p.root.removeFromParent(); p.mesh.geometry.dispose(); });
   pieces = [];
   pool = [];
   traySlots = [];
-  if (outlineMesh) { boardGroup.remove(outlineMesh); outlineMesh.geometry.dispose(); outlineMesh = null; }
+  if (outlineMesh) { outlineMesh.visible = true; boardGroup.remove(outlineMesh); outlineMesh.geometry.dispose(); outlineMesh = null; }
   if (pieceFaceMaterial) { pieceFaceMaterial.dispose(); pieceFaceMaterial = null; }
   ghostMaterial.map = null;
   if (currentTexture) { currentTexture.dispose(); currentTexture = null; }
@@ -948,6 +1025,7 @@ function lockPiece(p) {
   traySlots[p.slot] = null;
   p.slot = -1;
   sfx.snap();
+  fadeSeams(p);
   settle(p, 0);
   animatePiece(p, homeX(p), homeY(p), BOARD_Z, 1, 0.22, ease.outCubic, () => {
     // 放好時輕彈一下
@@ -958,6 +1036,23 @@ function lockPiece(p) {
   state.piecesPlaced++;
   if (state.piecesPlaced === state.piecesTotal) later(win, 350);
   else later(fillTray, 250);
+}
+
+// 拼好的地方接縫線慢慢淡掉
+function setSeamAlpha(e, a) {
+  e.alpha = a;
+  const col = outlineMesh.geometry.attributes.color;
+  for (let i = e.start; i < e.start + e.count; i++) col.array[i * 4 + 3] = a;
+  col.needsUpdate = true;
+}
+function fadeSeams(p) {
+  if (!outlineMesh) return;
+  const idx = p.r * state.grid + p.c;
+  seamEdges.forEach(e => {
+    const other = e.a === idx ? e.b : e.b === idx ? e.a : -1;
+    if (other < 0 || pieces[other].status !== 'locked' || e.tw || e.alpha === 0) return;
+    e.tw = tween({ duration: 0.8, delay: 0.25, easing: ease.inOutSine, update: k => setSeamAlpha(e, 1 - k), done: () => { e.tw = null; } });
+  });
 }
 
 // ── Highlight & idle hint ──────────────────────────────────────────────────
@@ -979,18 +1074,38 @@ function clearHighlight() {
   requestRender();
 }
 
+// 提示一片拼圖該放哪裡；manual = 玩家按了 💡（困難模式會順便把方向轉正）
+function showHint(manual) {
+  const candidates = traySlots.filter(p => p && !p.anim);
+  if (!candidates.length) return null;
+  const p = candidates[Math.floor(Math.random() * candidates.length)];
+  setHighlight(p, 'hint');
+  stopSettle(p);
+  const R = p.root;
+  p.settle = tween({ duration: 0.8, easing: t => t, update: k => { R.rotation.z = Math.sin(k * Math.PI * 4) * 0.15 * (1 - k); }, done: () => { R.rotation.z = 0; p.settle = null; } });
+  if (manual && rotOf(p) !== 0) {
+    const m = p.mesh;
+    if (p.spin) tweens.delete(p.spin);
+    p.turns += 4 - rotOf(p);
+    const from = m.rotation.z, to = -p.turns * Math.PI / 2;
+    p.spin = tween({ duration: 0.5, easing: ease.outBack, update: k => { m.rotation.z = from + (to - from) * k; }, done: () => { m.rotation.z = to; p.spin = null; } });
+  }
+  return p;
+}
+
+function useHint() {
+  if (!pieces.length || state.finished || !state.timerRunning || drag || press) return;
+  if (highlightMode === 'hint') return;
+  if (!showHint(true)) return;
+  state.hintsUsed++;
+  state.lastActionAt = now;
+  sfx.shine();
+}
+
 function updateHighlight() {
   // 太久沒有動作：提示一片拼圖該放哪裡
   if (!highlightMode && !drag && !press && !state.finished && pieces.length && state.timerRunning && now - state.lastActionAt > 15000) {
-    const candidates = traySlots.filter(p => p && !p.anim);
-    if (candidates.length) {
-      const p = candidates[Math.floor(Math.random() * candidates.length)];
-      setHighlight(p, 'hint');
-      stopSettle(p);
-      const R = p.root;
-      p.settle = tween({ duration: 0.8, easing: t => t, update: k => { R.rotation.z = Math.sin(k * Math.PI * 4) * 0.15 * (1 - k); }, done: () => { R.rotation.z = 0; p.settle = null; } });
-      state.lastActionAt = now;
-    }
+    if (showHint(false)) state.lastActionAt = now;
   }
   if (!highlightMesh.visible) return;
   if (highlightMode === 'near') {
@@ -1068,12 +1183,38 @@ function updateParticles(dt) {
 }
 
 // ── Forest background ──────────────────────────────────────────────────────
-// 剪紙風的樹在畫面底部和兩側輕輕搖，落葉飄下，光點忽明忽暗
+// 剪紙風的樹在畫面底部和兩側輕輕搖，飄落物和光點依動物主題改變
 const FOREST_Z = -1;
 const LEAF_Z = 1.8;             // 在拼圖板與托盤上面、拖曳中的拼圖下面
 const forestGroup = new THREE.Group();
 forestGroup.position.z = FOREST_Z;
 scene.add(forestGroup);
+
+// 每隻動物的場景：背景漸層、樹與山的顏色、飄落物
+const THEMES = {
+  forest:   { bg: ['#F1F8E9', '#C8E6C9'], trees: [0x9ccc9f, 0xb3dbab, 0x88c08f, 0xc2e2b4], trunk: 0xc9b49c, hills: [0xcfe8c6, 0xbfe0b6], particle: 'leaf',   colors: [0xffb74d, 0xff8a65, 0xffd54f, 0xaed581, 0xf48fb1], count: 10 },
+  autumn:   { bg: ['#FFF8E1', '#FFE0B2'], trees: [0xffcc80, 0xf4b06a, 0xe8a368, 0xffd9a0], trunk: 0xb08968, hills: [0xffe7c2, 0xf6d3a0], particle: 'leaf',   colors: [0xff8a65, 0xffb74d, 0xe57373, 0xffd54f], count: 14 },
+  snow:     { bg: ['#F5F9FC', '#D3E3EF'], trees: [0xb7d3cf, 0xcfe3e0, 0xa6c8c3, 0xe3eef0], trunk: 0xb8a99a, hills: [0xffffff, 0xeef5fa], particle: 'snow',   colors: [0xffffff, 0xf4fbff], count: 24 },
+  night:    { bg: ['#34477A', '#1B2440'], trees: [0x30475e, 0x3a5a73, 0x2a3f55, 0x46647d], trunk: 0x3b3a4a, hills: [0x24324f, 0x2c3c5c], particle: 'none',   colors: [0xffffff], count: 0, glow: true },
+  petal:    { bg: ['#FFF5F8', '#FCE4EC'], trees: [0xf8bbd0, 0xf4a6c0, 0xfcd3e1, 0xc5e1a5], trunk: 0xc9a99c, hills: [0xe8f5d8, 0xf9e1ea], particle: 'petal',  colors: [0xf8bbd0, 0xf48fb1, 0xffffff, 0xfce4ec], count: 16 },
+  water:    { bg: ['#E8F7FA', '#B9E2EC'], trees: [0x9fd3c7, 0x86c5b8, 0xb5e0d5, 0x7fbfb0], trunk: 0xb5a48f, hills: [0xc4e8e4, 0xa9dbe0], particle: 'bubble', colors: [0xffffff, 0xe0f7fa, 0xb2ebf2], count: 14 },
+  bamboo:   { bg: ['#F1F8E9', '#DCEDC8'], trees: [0x9ccc65, 0x8bc34a, 0xaed581, 0x7cb342], trunk: 0xa5b580, hills: [0xdcedc8, 0xc5e1a5], particle: 'leaf',   colors: [0x9ccc65, 0x7cb342, 0xc5e1a5, 0x689f38], count: 12 },
+  mist:     { bg: ['#F4F6F5', '#DCE3E0'], trees: [0xc3cfcb, 0xb3c2bd, 0xd3ddda, 0xa9b8b3], trunk: 0xb9b0a6, hills: [0xe9eeec, 0xdfe6e3], particle: 'leaf',   colors: [0xffcc80, 0xbcaaa4, 0xd7ccc8], count: 6 },
+  savannah: { bg: ['#FFF8E1', '#FFE7A0'], trees: [0xd4c27a, 0xc5b062, 0xe2d391, 0xa8b56a], trunk: 0xa1887f, hills: [0xf6e3a1, 0xeed58a], particle: 'leaf',   colors: [0xffd54f, 0xffca28, 0xe6c06a], count: 8 },
+  mushroom: { bg: ['#F6F0FA', '#DFD3EC'], trees: [0xc5b3dc, 0xd7c8e8, 0xb39ddb, 0xa5d6a7], trunk: 0xc0a99a, hills: [0xe8def3, 0xdcd0ea], particle: 'spore',  colors: [0xfff59d, 0xf8bbd0, 0xb3e5fc, 0xe1bee7], count: 16 }
+};
+const ANIMAL_THEME = {
+  'assets/autumn_squirrel.png': 'autumn', 'assets/winter_fox.png': 'snow', 'assets/night_owl.png': 'night',
+  'assets/river_beaver.png': 'water', 'assets/treehouse_raccoon.png': 'autumn', 'assets/spring_bunny.png': 'petal',
+  'assets/tropical_parrot.png': 'petal', 'assets/savannah_leopard.png': 'savannah', 'assets/misty_moose.png': 'mist',
+  'assets/rainbow_lamb.png': 'petal', 'assets/bamboo_panda.png': 'bamboo', 'assets/crystal_wolf.png': 'snow',
+  'assets/mushroom_mouse.png': 'mushroom', 'assets/pond_otter.png': 'water', 'assets/ruins_tiger.png': 'bamboo',
+  'assets/frog.png': 'water', 'assets/deer.png': 'forest', 'assets/bear.png': 'autumn',
+  'assets/hedgehog.png': 'autumn', 'assets/fox.png': 'forest'
+};
+const themeNameOf = (url) => ANIMAL_THEME[url] || 'forest';
+let theme = THEMES.forest;
+let themeName = 'forest';
 
 const treeLayerGeo = (() => {
   const s = new THREE.Shape();
@@ -1082,9 +1223,9 @@ const treeLayerGeo = (() => {
 })();
 const trunkGeo = new THREE.PlaneGeometry(1, 1).translate(0, 0.5, 0);
 const hillGeo = new THREE.CircleGeometry(1, 48);
-const treeMats = [0x9ccc9f, 0xb3dbab, 0x88c08f, 0xc2e2b4].map(c => new THREE.MeshBasicMaterial({ color: c }));
-const trunkMat = new THREE.MeshBasicMaterial({ color: 0xc9b49c });
-const hillMats = [new THREE.MeshBasicMaterial({ color: 0xcfe8c6 }), new THREE.MeshBasicMaterial({ color: 0xbfe0b6 })];
+const treeMats = [0, 1, 2, 3].map(() => new THREE.MeshBasicMaterial());
+const trunkMat = new THREE.MeshBasicMaterial();
+const hillMats = [new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()];
 let forestTrees = [];
 
 function makeTree(h, shade) {
@@ -1101,6 +1242,94 @@ function makeTree(h, shade) {
   g.userData = { speed: 0.6 + Math.random() * 0.5, phase: Math.random() * Math.PI * 2, amp: 0.025 + Math.random() * 0.025 };
   return g;
 }
+
+// 飄落物：一個 InstancedMesh 畫全部，形狀依主題換
+const PARTICLE_MAX = 24;
+const leafGeo = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.5);
+  s.quadraticCurveTo(0.45, -0.1, 0, 0.5);
+  s.quadraticCurveTo(-0.45, -0.1, 0, -0.5);
+  return new THREE.ShapeGeometry(s, 6);
+})();
+const petalGeo = (() => {
+  const s = new THREE.Shape();
+  s.moveTo(0, -0.5);
+  s.bezierCurveTo(0.55, -0.35, 0.45, 0.4, 0, 0.5);
+  s.bezierCurveTo(-0.45, 0.4, -0.55, -0.35, 0, -0.5);
+  return new THREE.ShapeGeometry(s, 6);
+})();
+const dotGeo = new THREE.CircleGeometry(0.5, 14);
+const bubbleGeo = new THREE.RingGeometry(0.36, 0.5, 20);
+const PARTICLE_STYLE = {
+  leaf:   { geo: leafGeo,   size: [0.22, 0.36], vy: [0.45, 0.9],  sway: 0.7, spin: 1.6, flip: true,  rise: false, opacity: 0.9 },
+  petal:  { geo: petalGeo,  size: [0.16, 0.26], vy: [0.35, 0.7],  sway: 0.9, spin: 2.2, flip: true,  rise: false, opacity: 0.9 },
+  snow:   { geo: dotGeo,    size: [0.07, 0.16], vy: [0.25, 0.55], sway: 0.35, spin: 0,  flip: false, rise: false, opacity: 0.95 },
+  bubble: { geo: bubbleGeo, size: [0.14, 0.3],  vy: [0.3, 0.6],   sway: 0.25, spin: 0,  flip: false, rise: true,  opacity: 0.7 },
+  spore:  { geo: dotGeo,    size: [0.06, 0.12], vy: [0.12, 0.3],  sway: 0.5, spin: 0,   flip: false, rise: true,  opacity: 0.85 },
+  none:   { geo: dotGeo,    size: [0.1, 0.1],   vy: [0, 0],       sway: 0,   spin: 0,   flip: false, rise: false, opacity: 0 }
+};
+let particleStyle = PARTICLE_STYLE.leaf;
+const leafMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+const leaves = new THREE.InstancedMesh(leafGeo, leafMat, PARTICLE_MAX);
+leaves.frustumCulled = false;
+leaves.position.z = LEAF_Z;
+leaves.visible = false;
+scene.add(leaves);
+const leafState = [];
+for (let i = 0; i < PARTICLE_MAX; i++) {
+  leaves.setColorAt(i, new THREE.Color(0xffffff));
+  leafState.push({ y: 0, baseX: 0, vy: 0, phase: 0, spin: 0, size: 0, sway: 0 });
+}
+const leafDummy = new THREE.Object3D();
+
+function resetLeaf(l, anywhere) {
+  const { viewW, viewH } = layout;
+  const st = particleStyle;
+  l.baseX = (Math.random() - 0.5) * viewW;
+  l.y = anywhere ? (Math.random() - 0.5) * viewH : (st.rise ? -1 : 1) * (viewH / 2 + 0.6);
+  l.vy = st.vy[0] + Math.random() * (st.vy[1] - st.vy[0]);
+  l.phase = Math.random() * Math.PI * 2;
+  l.spin = (Math.random() - 0.5) * st.spin;
+  l.size = st.size[0] + Math.random() * (st.size[1] - st.size[0]);
+  l.sway = 0.5 + Math.random() * 0.6;
+}
+
+// 光點：每個點自己的透明度（RGBA 頂點色）；夜晚主題變成會發光的螢火蟲
+const TWINKLE_COUNT = 16;
+const twinkleGeo = new THREE.BufferGeometry();
+twinkleGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 3), 3));
+twinkleGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 4), 4));
+const twinkleMat = new THREE.PointsMaterial({ map: sparkleTexture, vertexColors: true, transparent: true, depthWrite: false, size: 16 });
+const twinkles = new THREE.Points(twinkleGeo, twinkleMat);
+twinkles.frustumCulled = false;
+twinkles.position.z = LEAF_Z - 0.1;
+twinkles.visible = false;
+scene.add(twinkles);
+const twinkleState = Array.from({ length: TWINKLE_COUNT }, () => ({
+  x: 0, y: 0, phase: Math.random() * Math.PI * 2, speed: 1.2 + Math.random() * 1.6, drift: Math.random() * Math.PI * 2
+}));
+
+function applyTheme(name) {
+  themeName = THEMES[name] ? name : 'forest';
+  theme = THEMES[themeName];
+  stage.style.background = `linear-gradient(180deg, ${theme.bg[0]} 0%, ${theme.bg[1]} 100%)`;
+  stage.dataset.theme = themeName;
+  treeMats.forEach((m, i) => m.color.setHex(theme.trees[i % theme.trees.length]));
+  trunkMat.color.setHex(theme.trunk);
+  hillMats.forEach((m, i) => m.color.setHex(theme.hills[i]));
+  particleStyle = PARTICLE_STYLE[theme.particle] || PARTICLE_STYLE.leaf;
+  leaves.geometry = particleStyle.geo;
+  leaves.count = Math.min(PARTICLE_MAX, theme.count);
+  leafMat.opacity = particleStyle.opacity;
+  const c = new THREE.Color();
+  for (let i = 0; i < PARTICLE_MAX; i++) leaves.setColorAt(i, c.setHex(theme.colors[i % theme.colors.length]));
+  leaves.instanceColor.needsUpdate = true;
+  twinkleMat.blending = theme.glow ? THREE.AdditiveBlending : THREE.NormalBlending;
+  twinkleMat.needsUpdate = true;
+  requestRender();
+}
+applyTheme('forest');
 
 function buildForest() {
   forestTrees.forEach(t => forestGroup.remove(t));
@@ -1135,68 +1364,19 @@ function buildForest() {
     forestTrees.push(tree);
   });
 
-  leaves.visible = !reduceMotion;
+  leaves.visible = !reduceMotion && leaves.count > 0;
   twinkles.visible = !reduceMotion;
   leafState.forEach(l => resetLeaf(l, true));
-  const pos = twinkles.geometry.attributes.position;
+  const pos = twinkleGeo.attributes.position;
   twinkleState.forEach((s, j) => {
     s.x = (Math.random() - 0.5) * viewW;
     s.y = (Math.random() - 0.5) * viewH;
     pos.setXYZ(j, s.x, s.y, 0);
   });
   pos.needsUpdate = true;
-  twinkleMat.size = Math.max(6, 0.32 * pxPerUnit());
+  twinkleMat.size = Math.max(6, (theme.glow ? 0.5 : 0.32) * pxPerUnit());
   updateForest(now / 1000, 0);
 }
-
-// 落葉：一個 InstancedMesh 畫全部葉子
-const LEAF_COUNT = 10;
-const leafGeo = (() => {
-  const s = new THREE.Shape();
-  s.moveTo(0, -0.5);
-  s.quadraticCurveTo(0.45, -0.1, 0, 0.5);
-  s.quadraticCurveTo(-0.45, -0.1, 0, -0.5);
-  return new THREE.ShapeGeometry(s, 6);
-})();
-const leafMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
-const leaves = new THREE.InstancedMesh(leafGeo, leafMat, LEAF_COUNT);
-leaves.frustumCulled = false;
-leaves.position.z = LEAF_Z;
-leaves.visible = false;
-scene.add(leaves);
-const leafColors = [0xffb74d, 0xff8a65, 0xffd54f, 0xaed581, 0xf48fb1];
-const leafState = [];
-for (let i = 0; i < LEAF_COUNT; i++) {
-  leaves.setColorAt(i, new THREE.Color(leafColors[i % leafColors.length]));
-  leafState.push({ x: 0, y: 0, baseX: 0, vy: 0, phase: 0, spin: 0, size: 0, sway: 0 });
-}
-const leafDummy = new THREE.Object3D();
-
-function resetLeaf(l, anywhere) {
-  const { viewW, viewH } = layout;
-  l.baseX = (Math.random() - 0.5) * viewW;
-  l.y = anywhere ? (Math.random() - 0.5) * viewH : viewH / 2 + 0.6;
-  l.vy = 0.45 + Math.random() * 0.45;
-  l.phase = Math.random() * Math.PI * 2;
-  l.spin = (Math.random() - 0.5) * 1.6;
-  l.size = 0.22 + Math.random() * 0.14;
-  l.sway = 0.5 + Math.random() * 0.6;
-}
-
-// 光點：每個點自己的透明度（RGBA 頂點色）
-const TWINKLE_COUNT = 14;
-const twinkleGeo = new THREE.BufferGeometry();
-twinkleGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 3), 3));
-twinkleGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TWINKLE_COUNT * 4), 4));
-const twinkleMat = new THREE.PointsMaterial({ map: sparkleTexture, vertexColors: true, transparent: true, depthWrite: false, size: 16 });
-const twinkles = new THREE.Points(twinkleGeo, twinkleMat);
-twinkles.frustumCulled = false;
-twinkles.position.z = LEAF_Z - 0.1;
-twinkles.visible = false;
-scene.add(twinkles);
-const twinkleState = Array.from({ length: TWINKLE_COUNT }, () => ({
-  x: 0, y: 0, phase: Math.random() * Math.PI * 2, speed: 1.2 + Math.random() * 1.6, drift: Math.random() * Math.PI * 2
-}));
 
 function updateForest(t, dt) {
   if (!layout) return;
@@ -1205,25 +1385,30 @@ function updateForest(t, dt) {
   });
   if (reduceMotion) return;
   const { viewH } = layout;
-  leafState.forEach((l, i) => {
-    l.y -= l.vy * dt;
-    if (l.y < -viewH / 2 - 0.6) resetLeaf(l, false);
-    const x = l.baseX + Math.sin(t * l.sway + l.phase) * 0.7;
-    const flip = Math.abs(Math.cos(t * 1.7 + l.phase));     // 假裝翻面：寬度忽寬忽窄
+  const st = particleStyle;
+  for (let i = 0; i < leaves.count; i++) {
+    const l = leafState[i];
+    l.y += (st.rise ? 1 : -1) * l.vy * dt;
+    if (st.rise ? l.y > viewH / 2 + 0.6 : l.y < -viewH / 2 - 0.6) resetLeaf(l, false);
+    const x = l.baseX + Math.sin(t * l.sway + l.phase) * st.sway;
+    const flip = st.flip ? Math.abs(Math.cos(t * 1.7 + l.phase)) : 1;   // 假裝翻面：寬度忽寬忽窄
     leafDummy.position.set(x, l.y, 0);
     leafDummy.rotation.set(0, 0, t * l.spin + l.phase);
     leafDummy.scale.set(l.size * (0.25 + 0.75 * flip), l.size, 1);
     leafDummy.updateMatrix();
     leaves.setMatrixAt(i, leafDummy.matrix);
-  });
+  }
   leaves.instanceMatrix.needsUpdate = true;
 
   const pos = twinkleGeo.attributes.position;
   const col = twinkleGeo.attributes.color;
+  const glow = !!theme.glow;
   twinkleState.forEach((s, i) => {
-    pos.setXY(i, s.x + Math.sin(t * 0.3 + s.drift) * 0.4, s.y + Math.cos(t * 0.25 + s.drift) * 0.3);
-    const a = Math.max(0, Math.sin(t * s.speed + s.phase)) * 0.85;
-    col.setXYZW(i, 1, 0.95, 0.6, a);
+    const wander = glow ? 0.9 : 0.4;
+    pos.setXY(i, s.x + Math.sin(t * 0.3 + s.drift) * wander, s.y + Math.cos(t * 0.25 + s.drift) * wander * 0.75);
+    const a = Math.max(0, Math.sin(t * s.speed + s.phase)) * (glow ? 1 : 0.85);
+    if (glow) col.setXYZW(i, 0.85, 1, 0.45, a);
+    else col.setXYZW(i, 1, 0.95, 0.6, a);
   });
   pos.needsUpdate = true;
   col.needsUpdate = true;
@@ -1310,7 +1495,8 @@ function recordResult() {
   const url = state.imageUrl;
   const diff = state.difficulty;
   const sec = state.timeElapsed;
-  const stars = starsFor(diff, sec);
+  const fullStars = starsFor(diff, sec);
+  const stars = state.hintsUsed > 0 ? Math.min(2, fullStars) : fullStars;   // 用了提示最多兩顆星
   const isNew = !coll[url];
   const rec = coll[url] || { stars: {}, best: {} };
   const prevStars = rec.stars[diff] || 0;
@@ -1320,7 +1506,7 @@ function recordResult() {
   coll[url] = rec;
   saveCollection(coll);
   return {
-    stars, isNew,
+    stars, isNew, capped: stars < fullStars,
     starUp: !isNew && stars > prevStars,
     newRecord: !isNew && prevBest != null && sec < prevBest,
     animal: animalOf(url)
@@ -1328,6 +1514,10 @@ function recordResult() {
 }
 
 function collectionMessage(r) {
+  const msg = baseCollectionMessage(r);
+  return r.capped ? msg + '\n（用了提示，這次最多兩顆星）' : msg;
+}
+function baseCollectionMessage(r) {
   const a = r.animal;
   if (r.isNew) return `🎉 新朋友「${a.name}」${a.emoji} 加入圖鑑！`;
   if (r.starUp) return `⭐ ${a.name}的${DIFF_LABEL[state.difficulty]}星星變多了！`;
@@ -1339,6 +1529,69 @@ function updateCollectionCount() {
   const coll = loadCollection();
   const n = localImages.filter(u => coll[u]).length;
   document.getElementById('collection-count').textContent = `${n}/${localImages.length}`;
+}
+
+// ── 首頁的小森林：樹會晃、葉子會飄，收集到的動物會在下面跑來跑去 ──
+const menuForest = document.getElementById('menu-forest');
+const MENU_ANIMAL_MAX = 8;
+function buildMenuForestScenery() {
+  if (!menuForest || menuForest.dataset.built) return;
+  menuForest.dataset.built = '1';
+  const treeColors = ['#66bb6a', '#43a047', '#81c784', '#2e7d32', '#9ccc65'];
+  for (let i = 0; i < 9; i++) {
+    const t = document.createElement('div');
+    t.className = 'menu-tree';
+    const h = 220 + Math.random() * 180;
+    t.style.left = (i / 8 * 100 - 4 + Math.random() * 4) + '%';
+    t.style.setProperty('--h', h + 'px');
+    t.style.setProperty('--c', treeColors[i % treeColors.length]);
+    t.style.animationDelay = (-Math.random() * 4) + 's';
+    t.style.animationDuration = (3.5 + Math.random() * 2) + 's';
+    menuForest.appendChild(t);
+  }
+  const leafColors = ['#8bc34a', '#ffb74d', '#aed581', '#ffd54f'];
+  for (let i = 0; i < 10; i++) {
+    const l = document.createElement('div');
+    l.className = 'menu-leaf';
+    l.style.left = (Math.random() * 100) + '%';
+    l.style.background = leafColors[i % leafColors.length];
+    l.style.animationDelay = (-Math.random() * 12) + 's';
+    l.style.animationDuration = (9 + Math.random() * 6) + 's';
+    menuForest.appendChild(l);
+  }
+  const ground = document.createElement('div');
+  ground.className = 'menu-ground';
+  menuForest.appendChild(ground);
+  const msg = document.createElement('p');
+  msg.className = 'menu-forest-msg';
+  msg.textContent = '拼完拼圖，動物朋友會來這裡玩！';
+  menuForest.appendChild(msg);
+}
+function renderMenuForest() {
+  if (!menuForest) return;
+  buildMenuForestScenery();
+  menuForest.querySelectorAll('.menu-animal').forEach(el => el.remove());
+  const coll = loadCollection();
+  const found = shuffle(localImages.filter(u => coll[u])).slice(0, MENU_ANIMAL_MAX);
+  menuForest.classList.toggle('empty', found.length === 0);
+  found.forEach((url, i) => {
+    const a = animalOf(url);
+    const el = document.createElement('div');
+    el.className = 'menu-animal' + (i % 2 ? ' reverse' : '');
+    el.style.bottom = (20 + (i % 3) * 46) + 'px';
+    el.style.left = (6 + i * 11) + '%';   // 動畫關掉時（減少動態）就排排站
+    el.style.animationDuration = (16 + Math.random() * 10) + 's';
+    el.style.animationDelay = (-Math.random() * 20) + 's';
+    const hop = document.createElement('div');
+    hop.className = 'menu-animal-hop';
+    hop.style.animationDelay = (-Math.random()) + 's';
+    const img = document.createElement('img');
+    img.src = url;
+    img.alt = a.name;
+    hop.appendChild(img);
+    el.appendChild(hop);
+    menuForest.appendChild(el);
+  });
 }
 
 function renderCollection() {
@@ -1365,7 +1618,7 @@ function renderCollection() {
       stars.className = 'card-stars';
       stars.textContent = '★'.repeat(best) + '☆'.repeat(3 - best);
       card.append(img, name, stars);
-      card.addEventListener('click', () => openZoom(a.file));
+      card.addEventListener('click', () => { openZoom(a.file); speech.say(a.name); });
     } else {
       card.disabled = true;
       const q = document.createElement('div');
@@ -1438,7 +1691,9 @@ async function startGame(difficulty) {
   state.timeElapsed = 0;
   state.finished = false;
   state.lastResult = null;
+  state.hintsUsed = 0;
   state.imageUrl = pickImage();
+  applyTheme(themeNameOf(state.imageUrl));
   updateTimerDisplay();
 
   imgReference.src = state.imageUrl;
@@ -1550,12 +1805,23 @@ function win() {
   later(() => sfx.whoosh(), 0);
   const waveTime = (state.grid * 2 - 2) * STEP + FLIP;
   const SHINE = 0.85;
+  // 翻完後蓋上完整的圖，接縫全部消失
+  later(() => {
+    seamlessMaterial.map = currentTexture;
+    seamlessMaterial.needsUpdate = true;
+    seamlessMesh.position.z = BOARD_Z + s * 0.16 + 0.01;
+    seamlessMesh.visible = true;
+    tween({ duration: 0.5, easing: ease.inOutSine, update: k => { seamlessMaterial.opacity = k; } });
+    if (outlineMesh) outlineMesh.visible = false;
+  }, waveTime * 1000);
   later(() => shineSweep(SHINE), (waveTime + 0.1) * 1000);
   later(() => {
     burst(layout.board.x, layout.board.y, 40, 2.2);
     tween({ duration: 0.6, easing: ease.outBack, update: k => boardGroup.scale.setScalar(1 + 0.03 * Math.sin(k * Math.PI)) });
     fireworks();
     bounceAnimalCelebration();
+    const a = result.animal;
+    speech.say(result.isNew ? `新朋友！${a.name}` : `太棒了！你拼好了${a.name}`);
   }, (waveTime + 0.1 + SHINE * 0.6) * 1000);
 
   document.getElementById('final-time').textContent = timerDisplay.textContent;
@@ -1609,6 +1875,7 @@ function fireworks() {
 }
 
 function leaveGame() {
+  speech.stop();
   clearLater();
   stopTimer();
   state.gameToken++;
@@ -1622,7 +1889,7 @@ function showScreen(name) {
   screens[name].classList.remove('hidden-overlay');
   if (name !== 'celebration') screens.celebration.classList.add('hidden-overlay');
   screens[name].classList.add('active');
-  if (name === 'menu') updateCollectionCount();
+  if (name === 'menu') { updateCollectionCount(); renderMenuForest(); }
 }
 
 // ── UI events ──────────────────────────────────────────────────────────────
@@ -1669,6 +1936,10 @@ document.getElementById('btn-collection-back').addEventListener('click', () => {
     showScreen('menu');
   }
 });
+document.getElementById('btn-hint').addEventListener('click', () => {
+  sfx.init();
+  useHint();
+});
 btnShuffle.addEventListener('click', () => {
   sfx.init();
   sfx.click();
@@ -1708,10 +1979,12 @@ new ResizeObserver(() => { if (screens.game.classList.contains('active')) onResi
 
 scaleApp();
 updateCollectionCount();
+renderMenuForest();
 
 // 測試用掛勾（不影響遊戲）
 window.__puzzle = {
   state, get pieces() { return pieces; }, get layout() { return layout; }, get pool() { return pool; },
-  buildEdges, pieceContour, edgePoints, rotOf, starsFor, loadCollection, COLLECTION_KEY
+  buildEdges, pieceContour, edgePoints, rotOf, starsFor, loadCollection, COLLECTION_KEY,
+  get seamEdges() { return seamEdges; }, get themeName() { return themeName; }, themeNameOf, seamlessMesh, useHint
 };
 })();

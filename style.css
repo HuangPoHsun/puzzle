@@ -213,6 +213,17 @@ body:has(#screen-game.active) .background-decorations {
   z-index: 10;
 }
 
+.btn-hint {
+  font-size: 2.8rem;
+  padding: 8px 20px;
+  background: rgba(255,255,255,0.9);
+  border: none;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+}
+.btn-hint:active { transform: scale(0.94); }
+
 .timer {
   font-size: 3.5rem;
   font-weight: 900;
@@ -700,4 +711,100 @@ body:has(#screen-game.active) .background-decorations {
   .result-image { width: 220px; height: 220px; margin-bottom: 20px; border-width: 10px; }
   .star-row .star { font-size: 5.5rem; }
   .time-taken { margin-bottom: 28px; }
+}
+
+/* ── 首頁的小森林 ── */
+#screen-menu { overflow: hidden; }
+#screen-menu > :not(.menu-forest) { position: relative; z-index: 1; }
+.menu-forest {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 400px;
+  pointer-events: none;
+  z-index: 0;
+}
+.menu-ground {
+  position: absolute;
+  left: -5%; right: -5%; bottom: 0;
+  height: 190px;
+  background: linear-gradient(#a5d6a7, #81c784);
+  border-radius: 50% 50% 0 0 / 60px 60px 0 0;
+}
+.menu-tree {
+  position: absolute;
+  bottom: 120px;
+  width: calc(var(--h) * 0.55);
+  height: var(--h);
+  transform-origin: 50% 100%;
+  animation: menuSway 4s ease-in-out infinite alternate;
+  opacity: 0.85;
+}
+.menu-tree::before {           /* 樹幹 */
+  content: '';
+  position: absolute;
+  left: 50%; bottom: 0;
+  width: 14%; height: 30%;
+  transform: translateX(-50%);
+  background: #8d6e63;
+  border-radius: 6px;
+}
+.menu-tree::after {            /* 剪紙風的三角形樹冠 */
+  content: '';
+  position: absolute;
+  left: 0; right: 0; top: 0; bottom: 22%;
+  background: var(--c);
+  clip-path: polygon(50% 0, 82% 38%, 68% 38%, 100% 74%, 62% 74%, 62% 100%, 38% 100%, 38% 74%, 0 74%, 32% 38%, 18% 38%);
+  filter: drop-shadow(0 6px 0 rgba(0,0,0,0.08));
+}
+@keyframes menuSway { from { transform: rotate(-2.5deg); } to { transform: rotate(2.5deg); } }
+.menu-leaf {
+  position: absolute;
+  top: -40px;
+  width: 26px; height: 16px;
+  border-radius: 0 100% 0 100%;
+  opacity: 0;
+  animation: menuLeaf 12s linear infinite;
+}
+@keyframes menuLeaf {
+  0%   { transform: translate(0, 0) rotate(0); opacity: 0; }
+  10%  { opacity: 0.9; }
+  50%  { transform: translate(60px, 260px) rotate(200deg); }
+  90%  { opacity: 0.9; }
+  100% { transform: translate(-20px, 540px) rotate(420deg); opacity: 0; }
+}
+.menu-animal {
+  position: absolute;
+  left: 0;
+  width: 130px; height: 130px;
+  animation: menuWalk 20s linear infinite;
+}
+.menu-animal.reverse { animation-name: menuWalkBack; }
+.menu-animal-hop { width: 100%; height: 100%; animation: menuHop 0.9s ease-in-out infinite; }
+.menu-animal img {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 6px solid #fff;
+  box-shadow: 0 6px 12px rgba(0,0,0,0.15);
+}
+@keyframes menuWalk     { from { left: -160px; } to { left: 100%; } }
+@keyframes menuWalkBack { from { left: 100%; } to { left: -160px; } }
+.menu-animal.reverse img { transform: scaleX(-1); }
+@keyframes menuHop { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-26px); } }
+.menu-forest-msg {
+  position: absolute;
+  left: 0; right: 0; bottom: 60px;
+  text-align: center;
+  font-size: 2.2rem;
+  font-weight: 700;
+  color: #2e7d32;
+  opacity: 0;
+}
+.menu-forest.empty .menu-forest-msg { opacity: 0.8; }
+@media (orientation: portrait) {
+  .menu-forest { height: 600px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .menu-tree, .menu-leaf, .menu-animal, .menu-animal-hop { animation: none !important; }
+  .menu-leaf { display: none; }
 }
