@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="/shared/site-shell.css?v=2">
   <!-- Google Fonts: Nunito for a playful round look -->
   <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=23">
+  <link rel="stylesheet" href="style.css?v=24">
   <!-- canvas-confetti for gorgeous effects -->
   <script src="https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js"></script>
 </head>
@@ -53,18 +53,10 @@
         </div>
       </header>
 
-      <!-- Game Layout -->
-      <div class="game-layout">
-        <!-- 拼圖板 -->
-        <div class="center-panel">
-          <div id="puzzle-board" class="puzzle-board"></div>
-        </div>
-      </div>
-
-      <!-- Portrait 底部托盤 / Landscape 右側托盤 -->
-      <div class="dispatcher-container" id="dispatcher-container">
+      <!-- three.js 拼圖舞台：拼圖板與托盤都畫在同一個畫布上 -->
+      <div id="stage" class="stage">
+        <div id="stage-loading" class="stage-loading hidden-overlay">🧩 拼圖準備中…</div>
         <button id="btn-shuffle" class="btn btn-shuffle" title="點我換一批拼圖">🔄 換一批</button>
-        <div id="piece-dispatcher" class="piece-dispatcher"></div>
       </div>
     </section>
 
@@ -103,7 +95,9 @@
     </div>
   </div>
 
-  <script src="script.js?v=36"></script>
+  <!-- three.js r187（MIT），打包成單一檔案放在 vendor/，不依賴外部 CDN -->
+  <script src="vendor/three.min.js?v=187"></script>
+  <script src="script.js?v=40"></script>
   <script src="/shared/site-manager.js?v=2"></script>
 </body>
 </html>

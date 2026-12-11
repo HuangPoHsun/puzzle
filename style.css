@@ -16,15 +16,6 @@
   /* Design: 1170×2532 portrait, 2532×1170 landscape */
   /* 所有尺寸都是設計稿 px，scaleApp() 統一等比縮放 */
   --header-height: 160px;
-
-  /* Portrait: board 1100×1100，dispatcher 2 排各 540px */
-  --board-size: 1100px;
-  --piece-size: 460px;
-  --dispatcher-height: 596px;   /* 2 排 460px + gap 24px + padding 56px×2 */
-  --dispatcher-cols: 2;
-
-  /* Landscape: board 900×900，dispatcher 右側縱向 */
-  --dispatcher-landscape-width: 560px;
 }
 
 * {
@@ -208,11 +199,6 @@ body:has(#screen-game.active) .background-decorations {
   height: 100%;
 }
 
-/* Landscape: screen-game 改為 row layout */
-#screen-game.game-screen--landscape {
-  flex-direction: row;
-}
-
 /* ── Game Header ── */
 .game-header {
   flex: 0 0 var(--header-height);
@@ -261,181 +247,54 @@ body:has(#screen-game.active) .background-decorations {
   display: block;
 }
 
-/* ── Game Layout ──
-   Portrait:  flex-direction: column  (default)
-   Landscape: flex: 1 (充滿左側空間)
-*/
-.game-layout {
+/* ── three.js 舞台 ──
+   拼圖板、托盤與拼圖片都在同一個 canvas；畫布解析度由 script.js 依螢幕實際像素設定 */
+.stage {
+  position: relative;
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 20px 20px 0 20px;
+  width: 100%;
+  touch-action: none;
 }
 
-/* Landscape: game-layout 充滿左側，置中 puzzle-board */
-#screen-game.game-screen--landscape .game-layout {
-  flex: 1;
-  flex-direction: column;
-  justify-content: center;
-  align-items: center;
-  padding: 20px;
-}
-
-/* Landscape CSS var overrides */
-.game-layout--landscape {
-  --piece-size: 380px;
-}
-
-.center-panel {
-  flex: 0 0 auto;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
-
-/* ── Puzzle Board ── 純 CSS 定義大小，scaleApp 縮放 */
-.puzzle-board {
-  display: grid;
-  gap: 8px;
-  background: rgba(255,255,255,0.5);
-  padding: 16px;
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-soft);
-  width: var(--board-size);
-  height: var(--board-size);
-}
-
-/* Landscape: 小一點的板子 */
-.game-layout--landscape .puzzle-board {
-  width: 900px;
-  height: 900px;
-}
-
-.board-cell {
-  background: rgba(255,255,255,0.4);
-  border: 4px dashed rgba(0,0,0,0.1);
-  border-radius: var(--radius-sm);
-  position: relative;
-}
-.board-cell.filled {
-  border: none;
-}
-
-.piece {
+.stage-canvas {
   position: absolute;
-  top: 0; left: 0;
-  width: 100%; height: 100%;
-  background-size: var(--bg-size);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 6px 16px rgba(0,0,0,0.2);
-  cursor: grab;
-  z-index: 10;
-  transition: transform 0.1s;
-}
-.piece:active {
-  cursor: grabbing;
-  transform: scale(1.05);
-  z-index: 100;
-}
-.piece.locked {
-  cursor: default;
-  box-shadow: none;
-  border-radius: 0;
-  transition: transform 0.3s, box-shadow 0.3s;
-  z-index: 1;
-}
-
-/* ── Dispatcher (Tray) ──
-   Portrait: horizontal strip at bottom
-   Landscape: vertical strip on right (JS adds .game-screen--landscape class to screen-game)
-*/
-.dispatcher-container {
-  flex: 0 0 auto;
+  inset: 0;
   width: 100%;
-  background: rgba(255,255,255,0.85);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  box-shadow: var(--shadow-soft);
-  padding: 24px 28px;
-  overflow: hidden;
-}
-
-/* Landscape: dispatcher-container 變成右側縱向面板 */
-#screen-game.game-screen--landscape .dispatcher-container {
-  flex-direction: column;
-  width: var(--dispatcher-landscape-width);  /* 560px */
   height: 100%;
-  flex: 0 0 var(--dispatcher-landscape-width);
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 20px 16px;
+  display: block;
+  touch-action: none;
+  outline: none;
 }
 
-#screen-game.game-screen--landscape .piece-dispatcher {
-  grid-template-columns: var(--piece-size);  /* 1欄縱向 */
-}
-
-#screen-game.game-screen--landscape .btn-shuffle {
-  width: 100%;
-  margin: 0 0 16px 0;
-}
-
-.piece-dispatcher {
-  display: grid;
-  grid-template-columns: repeat(var(--dispatcher-cols), var(--piece-size));
-  gap: 20px;
-  justify-content: center;
-}
-
-/* Landscape dispatcher: 在 game-layout 右側縱向 */
-.dispatcher-landscape {
-  flex: 0 0 var(--dispatcher-landscape-width);
-  width: var(--dispatcher-landscape-width);
-  height: 100%;
-  background: rgba(255,255,255,0.85);
-  border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
-  box-shadow: var(--shadow-soft);
-  padding: 20px;
+.stage-loading {
+  position: absolute;
+  inset: 0;
   display: flex;
-  flex-direction: column;
+  justify-content: center;
   align-items: center;
-  overflow-y: auto;
-  gap: 16px;
-}
-
-.dispatcher-landscape .piece-dispatcher {
-  grid-template-columns: var(--piece-size);
-  gap: 16px;
+  font-size: 3.2rem;
+  font-weight: 900;
+  color: var(--color-text);
+  pointer-events: none;
 }
 
 .btn-shuffle {
-  flex: 0 0 auto;
-  font-size: 2rem;
-  padding: 16px 28px;
+  position: absolute;
+  bottom: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 2.4rem;
+  padding: 18px 40px;
   background-color: var(--color-accent);
   color: var(--color-text);
   border: 5px solid #FBC02D;
   border-radius: var(--radius-md);
   white-space: nowrap;
-  display: block;
-  margin: 0 auto 20px auto;
+  z-index: 5;
 }
-
-.dispatcher-slot {
-  width: var(--piece-size);
-  height: var(--piece-size);
-  background: rgba(0,0,0,0.05);
-  border-radius: var(--radius-sm);
-  position: relative;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-}
+.btn-shuffle:hover { transform: translateX(-50%) translateY(-4px); }
+.btn-shuffle:active { transform: translateX(-50%) translateY(6px); }
 
 /* ── Overlays ── */
 .hidden-overlay {
@@ -678,27 +537,4 @@ body:has(#screen-game.active) .background-decorations {
   border-radius: var(--radius-md);
   cursor: pointer;
   box-shadow: var(--shadow-soft);
-}
-
-/* ── Ghost Hint ── */
-.ghost {
-  position: absolute;
-  inset: 0;
-  opacity: 0.25;
-  border-radius: var(--radius-sm);
-  pointer-events: none;
-  transition: opacity 0.3s;
-}
-
-/* ── Bounce animation (gentle, no error feel) ── */
-@keyframes gentleBounce {
-  0%   { transform: scale(1); }
-  25%  { transform: scale(0.92) rotate(-3deg); }
-  50%  { transform: scale(1.05) rotate(3deg); }
-  75%  { transform: scale(0.96) rotate(-2deg); }
-  100% { transform: scale(1); }
-}
-
-.piece-bounce {
-  animation: gentleBounce 0.4s ease;
 }
