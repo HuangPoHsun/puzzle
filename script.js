@@ -1465,7 +1465,7 @@ async function startGame(difficulty) {
   fillTray();
 
   // 開場 3 秒預覽，預覽結束才開始計時
-  showPreview(true, () => {
+  showPreview(() => {
     if (token !== state.gameToken) return;
     startTimer();
     state.lastActionAt = now;
@@ -1474,7 +1474,8 @@ async function startGame(difficulty) {
   });
 }
 
-function showPreview(autoClose = true, onClose) {
+// 開場預覽：倒數 3 秒，記住了也可以點一下直接開始
+function showPreview(onClose) {
   previewImg.src = state.imageUrl;
   previewOverlay.classList.remove('hidden-overlay');
   const close = () => {
@@ -1482,21 +1483,15 @@ function showPreview(autoClose = true, onClose) {
     previewOverlay.onclick = null;
     if (onClose) { const cb = onClose; onClose = null; cb(); }
   };
-  if (autoClose) {
-    let count = 3;
-    previewCountdown.textContent = count;
-    previewCountdown.style.display = 'block';
-    const tick = () => {
-      count--;
-      if (count <= 0) close();
-      else { previewCountdown.textContent = count; later(tick, 1000); }
-    };
-    later(tick, 1000);
-    previewOverlay.onclick = close;   // 記住了也可以點一下直接開始
-  } else {
-    previewCountdown.style.display = 'none';
-    previewOverlay.onclick = close;
-  }
+  let count = 3;
+  previewCountdown.textContent = count;
+  const tick = () => {
+    count--;
+    if (count <= 0) close();
+    else { previewCountdown.textContent = count; later(tick, 1000); }
+  };
+  later(tick, 1000);
+  previewOverlay.onclick = close;
 }
 
 function startTimer() {
@@ -1645,11 +1640,6 @@ document.getElementById('btn-back').addEventListener('click', () => {
   sfx.stopBGM();
   leaveGame();
   showScreen('menu');
-});
-document.getElementById('btn-peek').addEventListener('click', () => {
-  sfx.init();
-  sfx.click();
-  if (pieces.length) showPreview(false);
 });
 document.getElementById('btn-restart').addEventListener('click', () => {
   sfx.click();

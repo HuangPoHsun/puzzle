@@ -529,15 +529,6 @@ body:has(#screen-game.active) .background-decorations {
   line-height: 1;
 }
 
-.btn-peek {
-  font-size: 2.8rem;
-  padding: 8px 16px;
-  background: rgba(255,255,255,0.9);
-  border: none;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  box-shadow: var(--shadow-soft);
-}
 
 /* ── 提示框（舞台上方淡入淡出） ── */
 .toast {
