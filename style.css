@@ -13,7 +13,7 @@
   --radius-sm: 16px;
   --pop-animation: popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 
-  /* Design: 1170×2532 portrait, 2532×1170 landscape */
+  /* Design: 1170×2532 portrait, 2532×1170 landscape；scaleApp() 會依螢幕比例把長邊或短邊再拉長，填滿整個畫面 */
   /* 所有尺寸都是設計稿 px，scaleApp() 統一等比縮放 */
   --header-height: 160px;
 }

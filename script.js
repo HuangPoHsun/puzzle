@@ -109,14 +109,23 @@ if (speech.supported) {
 window.addEventListener('nickblog:mute-changed', (e) => { if (e.detail && e.detail.muted) speech.stop(); });
 
 // ── scaleApp() ─────────────────────────────────────────────────────────────
-// Design-big, scale-down: always ≤ 1, never upscale.
+// 設計稿是 1170×2532（直）/ 2532×1170（橫）。畫面依螢幕比例伸展：
+// 短邊、長邊都不小於設計稿，再等比縮放剛好填滿螢幕，平板、電腦也不留白。
+const BASE_SHORT = 1170, BASE_LONG = 2532;
+function designSize(vw, vh) {
+  const a = vw / vh;
+  if (a <= 1) {
+    const w = Math.max(BASE_SHORT, BASE_LONG * a);
+    return { w, h: w / a, portrait: true };
+  }
+  const h = Math.max(BASE_SHORT, BASE_LONG / a);
+  return { w: h * a, h, portrait: false };
+}
 function scaleApp() {
-  const isPortrait = window.innerWidth <= window.innerHeight;
-  const designW = isPortrait ? 1170 : 2532;
-  const designH = isPortrait ? 2532 : 1170;
-
   const vw = window.visualViewport ? window.visualViewport.width  : window.innerWidth;
   const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const d = designSize(vw, vh);
+  const designW = Math.round(d.w), designH = Math.round(d.h);
   const scale = Math.min(vw / designW, vh / designH);
 
   const app = document.getElementById('app');
@@ -1985,6 +1994,7 @@ renderMenuForest();
 window.__puzzle = {
   state, get pieces() { return pieces; }, get layout() { return layout; }, get pool() { return pool; },
   buildEdges, pieceContour, edgePoints, rotOf, starsFor, loadCollection, COLLECTION_KEY,
+  designSize, scaleApp,
   get seamEdges() { return seamEdges; }, get themeName() { return themeName; }, themeNameOf, seamlessMesh, useHint
 };
 })();
